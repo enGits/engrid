@@ -120,3 +120,8 @@ double GuiEdgeLengthSourceCone::edgeLength(vec3_t x)
 }
 
 
+
+vtkSmartPointer<vtkPolyData> GuiEdgeLengthSourceCone::displaySurface()
+{
+  return frustum(m_X1, m_X2, m_R1, m_R2);
+}

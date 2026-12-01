@@ -23,17 +23,12 @@
 
 #include <QTime>
 #include <QWidget>
-#include <QtDesigner/QDesignerExportWidget>
 #include <QLineEdit>
 #include <QPushButton>
 
 /// A QWidget with a QLineEdit and a small QPushButton.
 /** It allows easy file or directory selection. The clicked() signal can also be used to call up a custom dialog instead. */
-class
-#ifndef WIN32
-    QDESIGNER_WIDGET_EXPORT
-#endif
-    DialogLineEdit : public QWidget
+class DialogLineEdit : public QWidget
 {
     Q_OBJECT
     Q_PROPERTY(bool m_openfile READ getMode WRITE setMode)

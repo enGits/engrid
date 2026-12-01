@@ -27,6 +27,7 @@ class UpdateSurfProj;
 
 class UpdateSurfProj : public Operation
 {
+  EG_NOT_UNDOABLE   // the projection surface, not the grid
 
 public:
 

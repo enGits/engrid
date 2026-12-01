@@ -1,33 +1,15 @@
-cmake_minimum_required(VERSION 3.0.2)
-
-add_definitions(-DNDEBUG)
-
-# Add an executable to the project using the specified source files.
-add_executable(tetgen tetgen.cxx predicates.cxx)
-
-# CGAL
-find_path(CGAL_INCLUDE_PATH CGAL/Exact_predicates_inexact_constructions_kernel.h /usr/include /usr/local/include)
-if(CGAL_INCLUDE_PATH)
-  add_definitions(-DUSE_CGAL_PREDICATES)
-  find_path (BOOST_INCLUDE_PATH any.hpp /usr/include/boost /usr/local/include/boost /opt/local/include/boost /macports/include)
-  include_directories(${BOOST_INCLUDE_PATH})
-  #FIND_PACKAGE(Boost)
-  #if (BOOST_FOUND)
-  #  include_directories(${BOOST_INCLUDE_PATH})
-  #endif (BOOST_FOUND)
-  find_library(GMP_LIBRARY
-               NAMES libgmp.so libgmp.dylib
-               PATHS /usr/lib /usr/lib64 /usr/local/lib /usr/local/lib64 /opt/local/lib)
-  target_link_libraries(tetgen ${GMP_LIBRARY})
-endif()
-
-#Add a library to the project using the specified source files. 
-# In Linux/Unix, it will creates the libtet.a
+# Keep the bundled TetGen 1.5 sources/predicates; do not substitute a new mesher.
 add_library(tet STATIC tetgen.cxx predicates.cxx)
+target_compile_definitions(tet PUBLIC TETLIBRARY)
+target_include_directories(tet PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+set_target_properties(tet PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
-#Set properties on a target. 
-#We use this here to set -DTETLIBRARY for when compiling the
-#library
-set_target_properties(tet PROPERTIES "COMPILE_DEFINITIONS" TETLIBRARY)
-
-install(TARGETS tetgen DESTINATION bin)
+add_executable(tetgen tetgen.cxx predicates.cxx)
+foreach(_target tet tetgen)
+  target_compile_definitions(${_target} PRIVATE NDEBUG)
+  if(ENGRID_TETGEN_CGAL_PREDICATES)
+    target_compile_definitions(${_target} PRIVATE USE_CGAL_PREDICATES)
+    target_link_libraries(${_target} PRIVATE CGAL::CGAL)
+  endif()
+endforeach()
+install(TARGETS tetgen RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})

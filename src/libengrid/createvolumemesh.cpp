@@ -37,6 +37,9 @@ CreateVolumeMesh::CreateVolumeMesh()
   m_CreateBoundaryLayer = false;
   m_BackgroundGrid = vtkSmartPointer<vtkUnstructuredGrid>::New();
   m_FirstCall = true;
+  m_MaxNumPasses = 2;
+  m_RefineInPlace = true;   // Oliver 2026-09-25: the in-place refinement is the default (GUI and batch)
+  m_RefineQuality = 1.6;    // the rounds' radius-edge bound (1.2 cascades in narrow channels, 2026-10-27)
   m_Debug = false;
 }
 
@@ -66,19 +69,24 @@ void CreateVolumeMesh::createTetMesh(int max_num_passes, bool preserve_surface)
     QString flags;
     QString q_txt = "1.2/0";
     if (pass > 1) {
-      q_txt = "1.2/0";
+      q_txt = (m_RefineQuality > 0) ? QString::number(m_RefineQuality) + "/0" : QString("");
     }
-    flags = QString("pq") + q_txt + "a" + V_txt;
+    flags = QString("p") + (q_txt.isEmpty() ? QString("") : QString("q") + q_txt) + "a" + V_txt;
     if (!m_FirstCall) {
       flags += "m";
     }
     if (preserve_surface) {
-      flags += "Y";
+      // -Y: no Steiner points on the boundary; -M: do not merge coplanar facets (TetGen retriangulates a merged facet,
+      // which flips diagonals of the layer top against the prism layer -- two open quads at 655k tets, 2026-09-25)
+      flags += "YM";
     }
     cout << "TetGen pass " << pass << "  flags=" << qPrintable(flags) << endl;
     if (m_FirstCall) {
       m_FirstCall = false;
       tetgen(flags);
+    } else if (m_RefineInPlace) {
+      tetgenRefine(q_txt, 10);
+      done = true;   // the rounds converge on their own
     } else {
       makeCopy(m_Grid, m_BackgroundGrid);
       tetgen(flags, m_BackgroundGrid);
@@ -216,7 +224,7 @@ void CreateVolumeMesh::operate()
       }
     }
   } else {
-    createTetMesh(2, true);
+    createTetMesh(m_MaxNumPasses, true);
   }
   m_Grid->Modified();
 }

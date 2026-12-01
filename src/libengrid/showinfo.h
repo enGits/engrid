@@ -25,6 +25,7 @@
 
 class ShowInfo : public SurfaceOperation
 {
+  EG_NOT_UNDOABLE   // prints, nothing changes
 private:
   bool CellInfo;
   vtkIdType PickedPoint;

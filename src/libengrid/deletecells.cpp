@@ -23,13 +23,13 @@
 void DeleteCells::setTraceCells(const QVector<vtkIdType> &cells)
 {
   m_TraceCells.resize(cells.size());
-  qCopy(cells.begin(), cells.end(), m_TraceCells.begin());
+  std::copy(cells.begin(), cells.end(), m_TraceCells.begin());
 }
 
 void DeleteCells::getTraceCells(QVector<vtkIdType> &cells)
 {
   cells.resize(m_TraceCells.size());
-  qCopy(m_TraceCells.begin(), m_TraceCells.end(), cells.begin());
+  std::copy(m_TraceCells.begin(), m_TraceCells.end(), cells.begin());
 }
 
 void DeleteCells::operate()
@@ -75,7 +75,7 @@ void DeleteCells::operate()
       }
     }
     m_TraceCells.resize(new_trace_cells.size());
-    qCopy(new_trace_cells.begin(), new_trace_cells.end(), m_TraceCells.begin());
+    std::copy(new_trace_cells.begin(), new_trace_cells.end(), m_TraceCells.begin());
   }
   makeCopy(new_grid, m_Grid);
 }

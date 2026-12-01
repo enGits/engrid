@@ -6,8 +6,8 @@
    <rect>
     <x>0</x>
     <y>0</y>
-    <width>1063</width>
-    <height>795</height>
+    <width>1237</width>
+    <height>879</height>
    </rect>
   </property>
   <property name="windowTitle">
@@ -31,8 +31,8 @@
     <rect>
      <x>0</x>
      <y>0</y>
-     <width>1063</width>
-     <height>34</height>
+     <width>1237</width>
+     <height>30</height>
     </rect>
    </property>
    <property name="sizePolicy">
@@ -64,6 +64,15 @@
     <addaction name="separator"/>
     <addaction name="actionExit"/>
    </widget>
+   <widget class="QMenu" name="menuEdit">
+    <property name="title">
+     <string>&amp;Edit</string>
+    </property>
+    <addaction name="actionUndo"/>
+    <addaction name="actionRedo"/>
+    <addaction name="separator"/>
+    <addaction name="actionUndoHistory"/>
+   </widget>
    <widget class="QMenu" name="menuImport_2">
     <property name="title">
      <string>&amp;Import</string>
@@ -92,6 +101,7 @@
     <addaction name="actionImportFluentCase"/>
     <addaction name="actionImportSeligAirfoil"/>
     <addaction name="actionImportBlenderFile"/>
+    <addaction name="actionImportObjFile"/>
     <addaction name="actionImportBrlcad"/>
    </widget>
    <widget class="QMenu" name="menuHelp">
@@ -113,12 +123,14 @@
     <addaction name="separator"/>
     <addaction name="actionZoomAll"/>
     <addaction name="actionZoomOnPickedObject"/>
+    <addaction name="actionViewCentreHere"/>
     <addaction name="actionBoundaryCodes"/>
     <addaction name="actionRedraw"/>
     <addaction name="actionForcedRedraw"/>
     <addaction name="actionClearOutputWindow"/>
     <addaction name="actionViewAxes"/>
     <addaction name="actionViewOrthogonal"/>
+    <addaction name="actionViewMeshEdges"/>
     <addaction name="actionViewNodeIDs"/>
     <addaction name="actionViewCellIDs"/>
     <addaction name="actionShow_display_options"/>
@@ -136,19 +148,15 @@
     <addaction name="actionImproveAspectRatio"/>
     <addaction name="actionCreateSurfaceMesh"/>
     <addaction name="actionSurfaceMesher"/>
-    <addaction name="actionCreateBoundaryLayer"/>
+    <addaction name="actionCreateVolumeMesh"/>
+    <addaction name="actionCreateDualMesh"/>
     <addaction name="separator"/>
+    <addaction name="actionRepairSurface"/>
     <addaction name="actionFillPlane"/>
     <addaction name="actionTransform"/>
     <addaction name="actionNormalExtrusion"/>
     <addaction name="actionMirrorMesh"/>
     <addaction name="actionFixSTL"/>
-    <addaction name="actionCreateVolumeMesh"/>
-    <addaction name="actionConvertToPolyMesh"/>
-    <addaction name="actionDeleteTetraVolumeGrid"/>
-    <addaction name="actionDeleteVolumeGrid"/>
-    <addaction name="actionMergeVolumes"/>
-    <addaction name="actionRestrictToAvailableVolumeCells"/>
     <addaction name="separator"/>
     <addaction name="actionStoreGeometry"/>
    </widget>
@@ -168,11 +176,10 @@
      <property name="title">
       <string>OpenFOAM</string>
      </property>
-     <addaction name="actionSimpleFoamWriter"/>
      <addaction name="actionFoamWriter"/>
-     <addaction name="actionFoamCaseWriter"/>
     </widget>
     <addaction name="actionExportDrNum"/>
+    <addaction name="actionExportDnm"/>
     <addaction name="menuGmsh"/>
     <addaction name="actionExportNeutral"/>
     <addaction name="actionExportAsciiStl"/>
@@ -216,6 +223,7 @@
     <addaction name="actionAbout_enGrid_plugins"/>
    </widget>
    <addaction name="menuFile"/>
+   <addaction name="menuEdit"/>
    <addaction name="menuImport_2"/>
    <addaction name="menuExport"/>
    <addaction name="menuView"/>
@@ -237,6 +245,8 @@
    </attribute>
    <addaction name="actionOpen"/>
    <addaction name="actionSave"/>
+   <addaction name="actionUndo"/>
+   <addaction name="actionRedo"/>
    <addaction name="actionSaveAs"/>
    <addaction name="actionExit"/>
    <addaction name="separator"/>
@@ -248,7 +258,6 @@
    <addaction name="actionSurfaceMesher"/>
    <addaction name="separator"/>
    <addaction name="actionNormalExtrusion"/>
-   <addaction name="actionCreateBoundaryLayer"/>
    <addaction name="actionCreateVolumeMesh"/>
   </widget>
   <widget class="QDockWidget" name="dockWidget_DisplayOptions">
@@ -303,8 +312,8 @@
          <rect>
           <x>0</x>
           <y>0</y>
-          <width>249</width>
-          <height>710</height>
+          <width>304</width>
+          <height>764</height>
          </rect>
         </property>
         <layout class="QVBoxLayout" name="verticalLayout_2">
@@ -313,203 +322,237 @@
            <property name="title">
             <string>clipping</string>
            </property>
-           <layout class="QGridLayout" name="gridLayout_4">
-            <item row="0" column="1">
-             <widget class="QLineEdit" name="lineEditClipX">
-              <property name="sizePolicy">
-               <sizepolicy hsizetype="Minimum" vsizetype="Fixed">
-                <horstretch>0</horstretch>
-                <verstretch>0</verstretch>
-               </sizepolicy>
+           <layout class="QVBoxLayout" name="clipVBoxLayout">
+            <item>
+             <layout class="QGridLayout" name="clipButtonGrid">
+              <item row="0" column="0">
+               <widget class="QPushButton" name="pushButtonClipPosX">
+                <property name="text">
+                 <string>+X</string>
+                </property>
+               </widget>
+              </item>
+              <item row="0" column="1">
+               <widget class="QPushButton" name="pushButtonClipPosY">
+                <property name="text">
+                 <string>+Y</string>
+                </property>
+               </widget>
+              </item>
+              <item row="0" column="2">
+               <widget class="QPushButton" name="pushButtonClipPosZ">
+                <property name="text">
+                 <string>+Z</string>
+                </property>
+               </widget>
+              </item>
+              <item row="1" column="0">
+               <widget class="QPushButton" name="pushButtonClipNegX">
+                <property name="text">
+                 <string>-X</string>
+                </property>
+               </widget>
+              </item>
+              <item row="1" column="1">
+               <widget class="QPushButton" name="pushButtonClipNegY">
+                <property name="text">
+                 <string>-Y</string>
+                </property>
+               </widget>
+              </item>
+              <item row="1" column="2">
+               <widget class="QPushButton" name="pushButtonClipNegZ">
+                <property name="text">
+                 <string>-Z</string>
+                </property>
+               </widget>
+              </item>
+             </layout>
+            </item>
+            <item>
+             <widget class="QSlider" name="horizontalSliderClipOffset">
+              <property name="minimum">
+               <number>-100</number>
               </property>
-              <property name="maximumSize">
-               <size>
-                <width>50</width>
-                <height>16777215</height>
-               </size>
+              <property name="maximum">
+               <number>100</number>
               </property>
-              <property name="text">
-               <string>0</string>
+              <property name="value">
+               <number>0</number>
               </property>
-              <property name="alignment">
-               <set>Qt::AlignRight|Qt::AlignTrailing|Qt::AlignVCenter</set>
+              <property name="orientation">
+               <enum>Qt::Horizontal</enum>
+              </property>
+              <property name="tickPosition">
+               <enum>QSlider::TicksBelow</enum>
+              </property>
+              <property name="tickInterval">
+               <number>25</number>
               </property>
              </widget>
             </item>
-            <item row="1" column="0">
-             <widget class="QLabel" name="label">
-              <property name="text">
-               <string>centre</string>
+            <item>
+             <widget class="Line" name="lineClipSeparator">
+              <property name="orientation">
+               <enum>Qt::Horizontal</enum>
               </property>
              </widget>
             </item>
-            <item row="1" column="1">
-             <widget class="QLineEdit" name="lineEditClipY">
-              <property name="sizePolicy">
-               <sizepolicy hsizetype="Minimum" vsizetype="Fixed">
-                <horstretch>0</horstretch>
-                <verstretch>0</verstretch>
-               </sizepolicy>
+            <item>
+             <layout class="QFormLayout" name="clipCentreForm">
+              <property name="fieldGrowthPolicy">
+               <enum>QFormLayout::ExpandingFieldsGrow</enum>
               </property>
-              <property name="maximumSize">
-               <size>
-                <width>50</width>
-                <height>16777215</height>
-               </size>
-              </property>
-              <property name="text">
-               <string>0</string>
-              </property>
-              <property name="alignment">
-               <set>Qt::AlignRight|Qt::AlignTrailing|Qt::AlignVCenter</set>
-              </property>
-             </widget>
+              <item row="0" column="0">
+               <widget class="QLabel" name="label">
+                <property name="text">
+                 <string>centre X</string>
+                </property>
+               </widget>
+              </item>
+              <item row="0" column="1">
+               <widget class="QLineEdit" name="lineEditClipX">
+                <property name="text">
+                 <string>0</string>
+                </property>
+                <property name="alignment">
+                 <set>Qt::AlignRight|Qt::AlignTrailing|Qt::AlignVCenter</set>
+                </property>
+               </widget>
+              </item>
+              <item row="1" column="0">
+               <widget class="QLabel" name="labelCentreY">
+                <property name="text">
+                 <string>centre Y</string>
+                </property>
+               </widget>
+              </item>
+              <item row="1" column="1">
+               <widget class="QLineEdit" name="lineEditClipY">
+                <property name="text">
+                 <string>0</string>
+                </property>
+                <property name="alignment">
+                 <set>Qt::AlignRight|Qt::AlignTrailing|Qt::AlignVCenter</set>
+                </property>
+               </widget>
+              </item>
+              <item row="2" column="0">
+               <widget class="QLabel" name="labelCentreZ">
+                <property name="text">
+                 <string>centre Z</string>
+                </property>
+               </widget>
+              </item>
+              <item row="2" column="1">
+               <widget class="QLineEdit" name="lineEditClipZ">
+                <property name="text">
+                 <string>0</string>
+                </property>
+                <property name="alignment">
+                 <set>Qt::AlignRight|Qt::AlignTrailing|Qt::AlignVCenter</set>
+                </property>
+               </widget>
+              </item>
+             </layout>
             </item>
-            <item row="2" column="1">
-             <widget class="QLineEdit" name="lineEditClipZ">
-              <property name="sizePolicy">
-               <sizepolicy hsizetype="Minimum" vsizetype="Fixed">
-                <horstretch>0</horstretch>
-                <verstretch>0</verstretch>
-               </sizepolicy>
-              </property>
-              <property name="maximumSize">
-               <size>
-                <width>50</width>
-                <height>16777215</height>
-               </size>
-              </property>
-              <property name="text">
-               <string>0</string>
-              </property>
-              <property name="alignment">
-               <set>Qt::AlignRight|Qt::AlignTrailing|Qt::AlignVCenter</set>
-              </property>
-             </widget>
-            </item>
-            <item row="3" column="1">
+            <item>
              <widget class="Line" name="line">
-              <property name="lineWidth">
-               <number>0</number>
-              </property>
               <property name="orientation">
                <enum>Qt::Horizontal</enum>
               </property>
              </widget>
             </item>
-            <item row="4" column="1">
-             <widget class="QLineEdit" name="lineEditClipNX">
-              <property name="sizePolicy">
-               <sizepolicy hsizetype="Minimum" vsizetype="Fixed">
-                <horstretch>0</horstretch>
-                <verstretch>0</verstretch>
-               </sizepolicy>
+            <item>
+             <layout class="QFormLayout" name="clipNormalForm">
+              <property name="fieldGrowthPolicy">
+               <enum>QFormLayout::ExpandingFieldsGrow</enum>
               </property>
-              <property name="maximumSize">
-               <size>
-                <width>50</width>
-                <height>16777215</height>
-               </size>
-              </property>
-              <property name="text">
-               <string>1</string>
-              </property>
-              <property name="alignment">
-               <set>Qt::AlignRight|Qt::AlignTrailing|Qt::AlignVCenter</set>
-              </property>
-             </widget>
+              <item row="0" column="0">
+               <widget class="QLabel" name="label_2">
+                <property name="text">
+                 <string>normal X</string>
+                </property>
+               </widget>
+              </item>
+              <item row="0" column="1">
+               <widget class="QLineEdit" name="lineEditClipNX">
+                <property name="text">
+                 <string>1</string>
+                </property>
+                <property name="alignment">
+                 <set>Qt::AlignRight|Qt::AlignTrailing|Qt::AlignVCenter</set>
+                </property>
+               </widget>
+              </item>
+              <item row="1" column="0">
+               <widget class="QLabel" name="labelNormalY">
+                <property name="text">
+                 <string>normal Y</string>
+                </property>
+               </widget>
+              </item>
+              <item row="1" column="1">
+               <widget class="QLineEdit" name="lineEditClipNY">
+                <property name="text">
+                 <string>0</string>
+                </property>
+                <property name="alignment">
+                 <set>Qt::AlignRight|Qt::AlignTrailing|Qt::AlignVCenter</set>
+                </property>
+               </widget>
+              </item>
+              <item row="2" column="0">
+               <widget class="QLabel" name="labelNormalZ">
+                <property name="text">
+                 <string>normal Z</string>
+                </property>
+               </widget>
+              </item>
+              <item row="2" column="1">
+               <widget class="QLineEdit" name="lineEditClipNZ">
+                <property name="text">
+                 <string>0</string>
+                </property>
+                <property name="alignment">
+                 <set>Qt::AlignRight|Qt::AlignTrailing|Qt::AlignVCenter</set>
+                </property>
+               </widget>
+              </item>
+             </layout>
             </item>
-            <item row="5" column="0">
-             <widget class="QLabel" name="label_2">
-              <property name="text">
-               <string>normal</string>
-              </property>
-             </widget>
-            </item>
-            <item row="5" column="1">
-             <widget class="QLineEdit" name="lineEditClipNY">
-              <property name="sizePolicy">
-               <sizepolicy hsizetype="Minimum" vsizetype="Fixed">
-                <horstretch>0</horstretch>
-                <verstretch>0</verstretch>
-               </sizepolicy>
-              </property>
-              <property name="maximumSize">
-               <size>
-                <width>50</width>
-                <height>16777215</height>
-               </size>
-              </property>
-              <property name="text">
-               <string>0</string>
-              </property>
-              <property name="alignment">
-               <set>Qt::AlignRight|Qt::AlignTrailing|Qt::AlignVCenter</set>
-              </property>
-             </widget>
-            </item>
-            <item row="6" column="1">
-             <widget class="QLineEdit" name="lineEditClipNZ">
-              <property name="sizePolicy">
-               <sizepolicy hsizetype="Minimum" vsizetype="Fixed">
-                <horstretch>0</horstretch>
-                <verstretch>0</verstretch>
-               </sizepolicy>
-              </property>
-              <property name="maximumSize">
-               <size>
-                <width>50</width>
-                <height>16777215</height>
-               </size>
-              </property>
-              <property name="text">
-               <string>0</string>
-              </property>
-              <property name="alignment">
-               <set>Qt::AlignRight|Qt::AlignTrailing|Qt::AlignVCenter</set>
-              </property>
-             </widget>
-            </item>
-            <item row="8" column="0">
-             <widget class="QLabel" name="label_3">
-              <property name="text">
-               <string>offset</string>
-              </property>
-             </widget>
-            </item>
-            <item row="7" column="1">
+            <item>
              <widget class="Line" name="line_2">
-              <property name="lineWidth">
-               <number>0</number>
-              </property>
               <property name="orientation">
                <enum>Qt::Horizontal</enum>
               </property>
              </widget>
             </item>
-            <item row="8" column="1">
-             <widget class="QLineEdit" name="lineEditOffset">
-              <property name="sizePolicy">
-               <sizepolicy hsizetype="Minimum" vsizetype="Fixed">
-                <horstretch>0</horstretch>
-                <verstretch>0</verstretch>
-               </sizepolicy>
+            <item>
+             <layout class="QFormLayout" name="clipOffsetForm">
+              <property name="fieldGrowthPolicy">
+               <enum>QFormLayout::ExpandingFieldsGrow</enum>
               </property>
-              <property name="maximumSize">
-               <size>
-                <width>50</width>
-                <height>16777215</height>
-               </size>
-              </property>
-              <property name="text">
-               <string>0</string>
-              </property>
-              <property name="alignment">
-               <set>Qt::AlignRight|Qt::AlignTrailing|Qt::AlignVCenter</set>
-              </property>
-             </widget>
+              <item row="0" column="0">
+               <widget class="QLabel" name="label_3">
+                <property name="text">
+                 <string>offset</string>
+                </property>
+               </widget>
+              </item>
+              <item row="0" column="1">
+               <widget class="QLineEdit" name="lineEditOffset">
+                <property name="text">
+                 <string>0</string>
+                </property>
+                <property name="alignment">
+                 <set>Qt::AlignRight|Qt::AlignTrailing|Qt::AlignVCenter</set>
+                </property>
+               </widget>
+              </item>
+             </layout>
             </item>
-            <item row="9" column="1">
+            <item>
              <widget class="QCheckBox" name="checkBoxClip">
               <property name="text">
                <string>enable</string>
@@ -589,6 +632,48 @@
               </property>
               <property name="checked">
                <bool>true</bool>
+              </property>
+             </widget>
+            </item>
+           </layout>
+          </widget>
+         </item>
+         <item>
+          <widget class="QGroupBox" name="groupBoxSources">
+           <property name="title">
+            <string>edge length sources</string>
+           </property>
+           <layout class="QGridLayout" name="gridLayoutSources">
+            <item row="0" column="0" colspan="2">
+             <widget class="QCheckBox" name="checkBoxSources">
+              <property name="text">
+               <string>show the sources</string>
+              </property>
+              <property name="toolTip">
+               <string>the edge length sources of the mesh parameters (sphere, cone, box, pipe, geometry) in the 3D view</string>
+              </property>
+             </widget>
+            </item>
+            <item row="1" column="0">
+             <widget class="QLabel" name="labelSourceOpacity">
+              <property name="text">
+               <string>opacity</string>
+              </property>
+             </widget>
+            </item>
+            <item row="1" column="1">
+             <widget class="QDoubleSpinBox" name="doubleSpinBoxSourceOpacity">
+              <property name="minimum">
+               <double>0.000000000000000</double>
+              </property>
+              <property name="maximum">
+               <double>1.000000000000000</double>
+              </property>
+              <property name="singleStep">
+               <double>0.100000000000000</double>
+              </property>
+              <property name="value">
+               <double>0.300000000000000</double>
               </property>
              </widget>
             </item>
@@ -695,8 +780,8 @@
          <rect>
           <x>0</x>
           <y>0</y>
-          <width>270</width>
-          <height>728</height>
+          <width>304</width>
+          <height>656</height>
          </rect>
         </property>
         <layout class="QVBoxLayout" name="verticalLayout_5">
@@ -901,6 +986,7 @@
     <bool>false</bool>
    </attribute>
    <addaction name="actionZoomAll"/>
+   <addaction name="actionViewCentreHere"/>
    <addaction name="actionRedraw"/>
    <addaction name="separator"/>
    <addaction name="actionViewFront"/>
@@ -1089,25 +1175,16 @@
     <string>Delete bad aspect ratio cells</string>
    </property>
   </action>
-  <action name="actionCreateVolumeMesh">
-   <property name="icon">
-    <iconset resource="engrid.qrc">
-     <normaloff>:/icons/resources/icons/createvol.png</normaloff>:/icons/resources/icons/createvol.png</iconset>
-   </property>
-   <property name="text">
-    <string>Create/improve volume mesh</string>
-   </property>
-  </action>
   <action name="actionCreateSurfaceMesh">
    <property name="icon">
     <iconset resource="engrid.qrc">
      <normaloff>:/icons/resources/icons/editsurfaceparameters.png</normaloff>:/icons/resources/icons/editsurfaceparameters.png</iconset>
    </property>
    <property name="text">
-    <string>Edit surface parameters</string>
+    <string>Edit mesh parameters</string>
    </property>
    <property name="toolTip">
-    <string>edit surface parameters</string>
+    <string>surface, boundary layer and volume parameters</string>
    </property>
   </action>
   <action name="actionExportNeutral">
@@ -1127,13 +1204,16 @@
     <string>Ctrl+R</string>
    </property>
   </action>
-  <action name="actionCreateBoundaryLayer">
+  <action name="actionCreateVolumeMesh">
    <property name="icon">
     <iconset resource="engrid.qrc">
-     <normaloff>:/icons/resources/icons/createblayer.png</normaloff>:/icons/resources/icons/createblayer.png</iconset>
+     <normaloff>:/icons/resources/icons/createvol.png</normaloff>:/icons/resources/icons/createvol.png</iconset>
    </property>
    <property name="text">
-    <string>Create prismatic boundary layer</string>
+    <string>Create volume mesh</string>
+   </property>
+   <property name="toolTip">
+    <string>prismatic boundary layer and tetrahedral fill, as set in the mesh parameters (tick &quot;stop after prism layer&quot; there to look at the layer first)</string>
    </property>
   </action>
   <action name="actionExportAsciiStl">
@@ -1144,18 +1224,6 @@
   <action name="actionExportBinaryStl">
    <property name="text">
     <string>STL (binary)</string>
-   </property>
-  </action>
-  <action name="actionDeleteTetraVolumeGrid">
-   <property name="icon">
-    <iconset resource="engrid.qrc">
-     <normaloff>:/icons/resources/icons/deletevol.png</normaloff>:/icons/resources/icons/deletevol.png</iconset>
-   </property>
-   <property name="text">
-    <string>Delete tetras</string>
-   </property>
-   <property name="toolTip">
-    <string>delete tetras</string>
    </property>
   </action>
   <action name="actionDivideBoundaryLayer">
@@ -1173,15 +1241,6 @@
    </property>
    <property name="menuRole">
     <enum>QAction::PreferencesRole</enum>
-   </property>
-  </action>
-  <action name="actionSmoothVolumeGrid">
-   <property name="icon">
-    <iconset resource="engrid.qrc">
-     <normaloff>:/icons/resources/icons/smoothvol.png</normaloff>:/icons/resources/icons/smoothvol.png</iconset>
-   </property>
-   <property name="text">
-    <string>Smooth volume grid</string>
    </property>
   </action>
   <action name="actionClearOutputWindow">
@@ -1253,7 +1312,10 @@
     <bool>true</bool>
    </property>
    <property name="text">
-    <string>OpenFOAM (polyhedral)</string>
+    <string>OpenFOAM (polyMesh)</string>
+   </property>
+   <property name="toolTip">
+    <string>write the mesh as an OpenFOAM polyMesh, as it is or as its dual</string>
    </property>
   </action>
   <action name="actionPolyDataReader">
@@ -1291,17 +1353,6 @@
     <string>E</string>
    </property>
   </action>
-  <action name="actionSimpleFoamWriter">
-   <property name="enabled">
-    <bool>false</bool>
-   </property>
-   <property name="text">
-    <string>OpenFOAM (grid only)</string>
-   </property>
-   <property name="toolTip">
-    <string>export to OpenFOAM</string>
-   </property>
-  </action>
   <action name="actionTransform">
    <property name="text">
     <string>Transform...</string>
@@ -1313,6 +1364,35 @@
    </property>
    <property name="text">
     <string>Orthogonal view</string>
+   </property>
+  </action>
+  <action name="actionViewCentreHere">
+   <property name="icon">
+    <iconset resource="engrid.qrc">
+     <normaloff>:/icons/resources/icons/viewcentre.png</normaloff>:/icons/resources/icons/viewcentre.png</iconset>
+   </property>
+   <property name="text">
+    <string>Centre view here</string>
+   </property>
+   <property name="toolTip">
+    <string>Put the focal point on the surface in the middle of the view, so the wheel keeps zooming in</string>
+   </property>
+   <property name="shortcut">
+    <string>F</string>
+   </property>
+  </action>
+  <action name="actionViewMeshEdges">
+   <property name="checkable">
+    <bool>true</bool>
+   </property>
+   <property name="checked">
+    <bool>true</bool>
+   </property>
+   <property name="text">
+    <string>Show mesh edges</string>
+   </property>
+   <property name="shortcut">
+    <string>M</string>
    </property>
   </action>
   <action name="actionDeletePickedPoint">
@@ -1395,6 +1475,11 @@
     <string>View boundary codes</string>
    </property>
   </action>
+  <action name="actionUndoHistory">
+   <property name="text">
+    <string>Undo history...</string>
+   </property>
+  </action>
   <action name="actionUndo">
    <property name="icon">
     <iconset resource="engrid.qrc">
@@ -1402,6 +1487,9 @@
    </property>
    <property name="text">
     <string>Undo</string>
+   </property>
+   <property name="shortcut">
+    <string>Ctrl+Z</string>
    </property>
   </action>
   <action name="actionRedo">
@@ -1411,6 +1499,9 @@
    </property>
    <property name="text">
     <string>Redo</string>
+   </property>
+   <property name="shortcut">
+    <string>Ctrl+Shift+Z</string>
    </property>
   </action>
   <action name="actionZoomOnPickedObject">
@@ -1496,18 +1587,6 @@
    </property>
    <property name="toolTip">
     <string>import OpenFOAM case</string>
-   </property>
-  </action>
-  <action name="actionFoamCaseWriter">
-   <property name="icon">
-    <iconset resource="engrid.qrc">
-     <normaloff>:/icons/resources/icons/of.png</normaloff>:/icons/resources/icons/of.png</iconset>
-   </property>
-   <property name="text">
-    <string>OpenFOAM (grid+solver parameters)</string>
-   </property>
-   <property name="toolTip">
-    <string>OpenFOAM (complete case)</string>
    </property>
   </action>
   <action name="actionRunFoamToVTK">
@@ -1631,6 +1710,14 @@
     <string>Blender</string>
    </property>
   </action>
+  <action name="actionImportObjFile">
+   <property name="text">
+    <string>Wavefront OBJ</string>
+   </property>
+   <property name="toolTip">
+    <string>objects as patches; an object named *_thin gets a surface mesh rule per connected component (its tight box's thickness x factor)</string>
+   </property>
+  </action>
   <action name="actionExportAsciiPly">
    <property name="text">
     <string>Stanford PLY (ASCII)</string>
@@ -1664,11 +1751,6 @@
   <action name="actionSetCaseDirectory">
    <property name="text">
     <string>Set case directory</string>
-   </property>
-  </action>
-  <action name="actionMergeVolumes">
-   <property name="text">
-    <string>Merge volumes</string>
    </property>
   </action>
   <action name="actionMirrorMesh">
@@ -1707,11 +1789,6 @@
     <string>import BRL-CAD (as STL)</string>
    </property>
   </action>
-  <action name="actionCreateHexCore">
-   <property name="text">
-    <string>Create hex core mesh</string>
-   </property>
-  </action>
   <action name="actionExportSu2">
    <property name="text">
     <string>SU2</string>
@@ -1723,6 +1800,14 @@
    </property>
    <property name="toolTip">
     <string>export to Dolfyn</string>
+   </property>
+  </action>
+  <action name="actionRepairSurface">
+   <property name="text">
+    <string>Repair surface</string>
+   </property>
+   <property name="toolTip">
+    <string>touching and overlapping shapes into one watertight shell: level sets, exact union, buried faces removed, rims stitched, patches split at the feature edges</string>
    </property>
   </action>
   <action name="actionFillPlane">
@@ -1741,30 +1826,20 @@
     <string>export as DrNUM case</string>
    </property>
   </action>
-  <action name="actionConvertToPolyMesh">
+  <action name="actionExportDnm">
    <property name="text">
-    <string>Convert to poly mesh</string>
+    <string>DrNUM mesh (.dnm)</string>
    </property>
    <property name="toolTip">
-    <string>convert to poly mesh</string>
+    <string>write the volume grid (dual or primal) as DrNUM's native mesh file, read by the solver directly</string>
    </property>
   </action>
-  <action name="actionCreateHexShellMesh">
+  <action name="actionCreateDualMesh">
    <property name="text">
-    <string>Create hex shell mesh</string>
+    <string>Create dual mesh (in place)</string>
    </property>
    <property name="toolTip">
-    <string>create hex shell mesh</string>
-   </property>
-  </action>
-  <action name="actionCreateHexIbMesh">
-   <property name="text">
-    <string>Create hex mesh for immersed boundaries</string>
-   </property>
-  </action>
-  <action name="actionRestrictToAvailableVolumeCells">
-   <property name="text">
-    <string>Restrict mesh to available volume cells</string>
+    <string>replace the volume grid by its one-go dual (polyhedra); reload the case to get the primal back</string>
    </property>
   </action>
   <action name="actionMultiSolidAsciiStlReader">
@@ -1772,24 +1847,12 @@
     <string>STL (multi solid ascii)</string>
    </property>
   </action>
-  <action name="actionDeleteVolumeGrid">
-   <property name="icon">
-    <iconset resource="engrid.qrc">
-     <normaloff>:/icons/resources/icons/deletevol.png</normaloff>:/icons/resources/icons/deletevol.png</iconset>
-   </property>
-   <property name="text">
-    <string>Delete Volume Grid</string>
-   </property>
-   <property name="toolTip">
-    <string>delete volume grid</string>
-   </property>
-  </action>
   <action name="m_ActionYPlusCalculator">
    <property name="text">
-    <string>y+ Calculator</string>
+    <string>Flow conditions / y+</string>
    </property>
    <property name="toolTip">
-    <string>y+ Calculator</string>
+    <string>flight state from any two of altitude, Mach, velocity, Reynolds number, dynamic pressure; first cell height per reference length; stored in the case (engrid/flow)</string>
    </property>
   </action>
  </widget>

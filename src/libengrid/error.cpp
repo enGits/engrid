@@ -39,8 +39,26 @@ void Error::setText(QString a_text)
   text = a_text;
 }
 
+bool Error::s_BatchMode = false;
+
+// Keep access to the shared state inside libengrid. Inline accessors would
+// require consumers to import the Windows DLL's data symbol directly.
+void Error::setBatchMode(bool on)
+{
+  s_BatchMode = on;
+}
+
+bool Error::batchMode()
+{
+  return s_BatchMode;
+}
+
 void Error::display()
 {
+  if (s_BatchMode) {
+    // headless run: no message box, hand the error back to the batch driver
+    throw *this;
+  }
   if (type == CancelOperation) {
     QMessageBox::information(NULL, "Operation canceled!", "The operation has been canceled by a user request.");
   } else {

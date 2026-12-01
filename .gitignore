@@ -58,7 +58,7 @@ qtc-gdbmacros
 netgen_svn_old
 *.tag
 *.output
-docs
+/doc/html/
 *.tmp
 *.dbg
 
@@ -80,6 +80,9 @@ docs
 *.Release
 
 .*
+!.claude/
+.claude/*
+!.claude/settings.json
 
 *.vtk
 *.kdevses
@@ -94,3 +97,12 @@ docs
 *.cmake
 
 
+tests/out/
+build.dual/
+
+# build trees live outside the source tree (build.release/ was tracked until 2026-11-02)
+/build*/
+
+# documentation build
+/site/
+/.cache/

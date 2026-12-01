@@ -38,11 +38,18 @@
 #include <vtkWindowedSincPolyDataFilter.h>
 #include <vtkSmartPointer.h>
 
+#include <array>
+#include <cmath>
+
 BoundaryLayerOperation::BoundaryLayerOperation()
 {
   m_ShellGrid = vtkUnstructuredGrid::New();
   m_PolyhedralBoundaryLayer = false;
+  m_VectorsOnly = false;
   m_TriangulateFarfield = false;
+  m_MergeTopLayer = false;
+  m_ForcePrimalLayer = false;
+  m_MaxShellAngle = deg2rad(60.0);
 }
 
 BoundaryLayerOperation::~BoundaryLayerOperation()
@@ -53,37 +60,80 @@ BoundaryLayerOperation::~BoundaryLayerOperation()
 void BoundaryLayerOperation::readSettings()
 {
   EG_VTKDCC(vtkIntArray, cell_code, m_Grid, "cell_code");
+
+  // Set defaults for new parameters
+  m_FirstLayerHeight         = 0.001;
+  m_NumDesiredLayers         = 10;
+  m_SmoothShellLowerFraction = 0.5;   // h_lo = LowerFraction * h_start
+  m_SmoothShellUpperFactor   = 2.0;   // h_hi = UpperFactor * h_start
+  m_SmoothShellIterations    = 50;
+  m_LaplaceShellSweeps       = 20;
+  m_LaplaceShellOmega        = 0.5;
+
   QString buffer = GuiMainWindow::pointer()->getXmlSection("engrid/blayer/settings");
   if(!buffer.isEmpty()) {
     QTextStream in(&buffer, QIODevice::ReadOnly);
+
+    // Detect format: new format starts with "v2", old format starts with num_bcs integer
+    QString first_token;
+    in >> first_token;
+    bool new_format = (first_token == "v2");
+
     int num_bcs;
-    in >> num_bcs;
-    QVector<bool> use_bc(num_bcs);
-    int N = 0;
-    for (int i = 0; i < num_bcs; ++i) {
-      int state;
-      in >> state;
-      use_bc[i] = bool(state);
-      if (use_bc[i]) {
-        ++N;
-      }
+    if (new_format) {
+      in >> num_bcs;
+    } else {
+      num_bcs = first_token.toInt();
     }
-    m_BoundaryLayerCodes.resize(N);
+
     QVector<int> bcs;
     mainWindow()->getAllBoundaryCodes(bcs);
-    if (use_bc.size() < bcs.size()) {
-      int old_size = use_bc.size();
-      use_bc.resize(bcs.size());
-      for (int i = old_size; i < use_bc.size(); ++i) {
-        use_bc[i] = false;
+
+    if (new_format) {
+      // New format: "bc_code state" pairs — match by code for robustness
+      QMap<int, bool> use_bc_map;
+      for (int i = 0; i < num_bcs; ++i) {
+        int code, state;
+        in >> code >> state;
+        use_bc_map[code] = bool(state);
+      }
+      int N = 0;
+      foreach (int bc, bcs) {
+        if (use_bc_map.value(bc, false)) ++N;
+      }
+      m_BoundaryLayerCodes.resize(N);
+      int j = 0;
+      foreach (int bc, bcs) {
+        if (use_bc_map.value(bc, false)) {
+          m_BoundaryLayerCodes[j++] = bc;
+        }
+      }
+    } else {
+      // Old format: states in order by position
+      QVector<bool> use_bc(num_bcs);
+      int N = 0;
+      for (int i = 0; i < num_bcs; ++i) {
+        int state;
+        in >> state;
+        use_bc[i] = bool(state);
+        if (use_bc[i]) ++N;
+      }
+      m_BoundaryLayerCodes.resize(N);
+      if (use_bc.size() < bcs.size()) {
+        int old_size = use_bc.size();
+        use_bc.resize(bcs.size());
+        for (int i = old_size; i < use_bc.size(); ++i) {
+          use_bc[i] = false;
+        }
+      }
+      int j = 0;
+      for (int i = 0; i < bcs.size(); ++i) {
+        if (i < use_bc.size() && use_bc[i]) {
+          m_BoundaryLayerCodes[j++] = bcs[i];
+        }
       }
     }
-    int j = 0;
-    for (int i = 0; i < bcs.size(); ++i) {
-      if (i < use_bc.size() && use_bc[i]) {
-        m_BoundaryLayerCodes[j++] = bcs[i];
-      }
-    }
+
     m_LayerAdjacentBoundaryCodes.clear();
     for (vtkIdType id_cell = 0; id_cell < m_Grid->GetNumberOfCells(); ++id_cell) {
       if (isSurface(id_cell, m_Grid)) {
@@ -97,20 +147,35 @@ void BoundaryLayerOperation::readSettings()
         }
       }
     }
-    in >> m_FeatureAngle;
-    m_FeatureAngle = deg2rad(m_FeatureAngle);
+
+    {
+      // the token is the layer's own feature angle of before 2026-10-16 (20 in every case file, not editable since the
+      // boundary layer tab); the case's angle is the one angle of the mesher, the tree and the layers (Oliver 2026-10-22:
+      // everything the angle affects follows a change) -- the token is read for the format and ignored
+      double token_angle;
+      in >> token_angle;
+      m_FeatureAngle = deg2rad(GuiMainWindow::pointer()->featureAngle());
+    }
     in >> m_StretchingRatio;
-    in >> m_FarfieldRatio;
+
+    if (new_format) {
+      // New params: first layer height (absolute) and number of layers
+      in >> m_FirstLayerHeight;
+      in >> m_NumDesiredLayers;
+    } else {
+      // Old format had farfield ratio — skip and keep defaults
+      in >> m_FarfieldRatio;
+    }
+
     in >> m_NumBoundaryLayerVectorRelaxations;
     in >> m_NumBoundaryLayerHeightRelaxations;
-    in >> m_ShellPassBand;
-    m_ShellPassBand = 2*pow(10.0, -3*m_ShellPassBand);
+    { double passband_dummy; in >> passband_dummy; } // passband no longer used
     in >> m_FaceSizeLowerLimit;
     in >> m_FaceSizeUpperLimit;
     in >> m_FaceAngleLimit;
     m_FaceAngleLimit = deg2rad(m_FaceAngleLimit);
     in >> m_MaxHeightInGaps;
-    in >> m_RadarAngle;
+    { double radar_angle_dummy; in >> radar_angle_dummy; } // gap search angle no longer used
     int use_grouping;
     in >> use_grouping;
     m_UseGrouping = use_grouping;
@@ -127,12 +192,51 @@ void BoundaryLayerOperation::readSettings()
       in >> use_triangulate_farfield;
     }
     m_TriangulateFarfield = use_triangulate_farfield;
+    int use_merge_top = 0;
+    if (!in.atEnd()) {
+      in >> use_merge_top;
+    }
+    m_MergeTopLayer = use_merge_top;
+    if (m_ForcePrimalLayer) {
+      if (m_PolyhedralBoundaryLayer || m_MergeTopLayer) {
+        cout << "batch mode: polyhedral boundary layer / merge top layer disabled (primal chain)" << endl;
+      }
+      m_PolyhedralBoundaryLayer = false;
+      m_MergeTopLayer = false;
+    }
+    double max_shell_angle_deg = 60.0;
+    if (!in.atEnd()) {
+      in >> max_shell_angle_deg;
+    }
+    m_MaxShellAngle = deg2rad(max_shell_angle_deg);
+    if (!in.atEnd()) { in >> m_SmoothShellLowerFraction; } else { m_SmoothShellLowerFraction = 0.5; }
+    if (!in.atEnd()) { in >> m_SmoothShellUpperFactor;   } else { m_SmoothShellUpperFactor   = 2.0; }
+    if (!in.atEnd()) { in >> m_SmoothShellIterations; } else { m_SmoothShellIterations = 50; }
+    if (!in.atEnd()) { in >> m_LaplaceShellSweeps; } else { m_LaplaceShellSweeps = 20; }
+    if (!in.atEnd()) { in >> m_LaplaceShellOmega;  } else { m_LaplaceShellOmega  = 0.5; }
+    //
+    // gap handling (2026-09): read as tokens, because a section which ends in white space is not
+    // atEnd() and a failed numeric read would silently give zero
+    //
+    m_GapMode         = 0;
+    m_GapMeetingAngle = deg2rad(60.0);
+    m_KeepFirstLayer  = false;
+    {
+      QString token;
+      bool ok;
+      in >> token;
+      int mode = token.toInt(&ok);
+      if (ok) m_GapMode = mode;
+      in >> token;
+      double angle = token.toDouble(&ok);
+      if (ok) m_GapMeetingAngle = deg2rad(angle);
+      in >> token;
+      int keep = token.toInt(&ok);
+      if (ok) m_KeepFirstLayer = keep;
+    }
+    // Optional trailing fields are ignored if present
+    while (!in.atEnd()) { double dummy; in >> dummy; }
   }
-  m_ELSManagerBLayer.clear();
-  m_ELSManagerBLayer.readBoundaryLayerRules(m_Grid);
-  m_ELSManagerSurface.clear();
-  m_ELSManagerSurface.read();
-  m_ELSManagerSurface.readRules(m_Grid);
 }
 
 void BoundaryLayerOperation::computeBoundaryLayerVectors()
@@ -140,6 +244,7 @@ void BoundaryLayerOperation::computeBoundaryLayerVectors()
   EG_VTKDCC(vtkIntArray, cell_code, m_Grid, "cell_code");
   m_BoundaryLayerVectors.fill(vec3_t(0,0,0), m_Grid->GetNumberOfPoints());
   QVector<int> num_bcs(m_Grid->GetNumberOfPoints());
+  QVector<QVector<vec3_t> > group_normals(m_Grid->GetNumberOfPoints()); ///< one normal per group of faces (sides of a feature) at the node
   QVector<OptimiseNormalVector> n_opt(m_Grid->GetNumberOfPoints(), OptimiseNormalVector(m_UseGrouping, m_GroupingAngle));
   for (vtkIdType id_node = 0; id_node < m_Grid->GetNumberOfPoints(); ++id_node) {
     QSet<int> bcs;
@@ -153,13 +258,14 @@ void BoundaryLayerOperation::computeBoundaryLayerVectors()
       }
     }
     num_bcs[id_node] = bcs.size();
-    QVector<vec3_t> normal(num_bcs[id_node], vec3_t(0,0,0));
-    QMap<int,int> bcmap;
-    int i_bc = 0;
-    foreach (int bc, bcs) {
-      bcmap[bc] = i_bc;
-      ++i_bc;
-    }
+    //
+    // The faces around the node are grouped by direction, not by boundary code: a feature
+    // edge or corner inside a patch then gets the same treatment as a patch boundary -- one
+    // normal per side, combined below. A face joins the first group whose first normal it
+    // is within the feature angle of; on a smooth patch every face lands in one group.
+    //
+    QVector<vec3_t> normal;
+    QVector<vec3_t> group_seed;
     for (int i = 0; i < m_Part.n2cGSize(id_node); ++i) {
       vtkIdType id_cell = m_Part.n2cGG(id_node, i);
       if (isSurface(id_cell, m_Grid)) {
@@ -191,23 +297,37 @@ void BoundaryLayerOperation::computeBoundaryLayerVectors()
           continue;
         }
         if (m_BoundaryLayerCodes.contains(bc)) {
-          normal[bcmap[bc]] += alpha*n;
+          int i_group = -1;
+          for (int i = 0; i < group_seed.size(); ++i) {
+            if (GeometryTools::angle(n, group_seed[i]) < m_FeatureAngle) {
+              i_group = i;
+              break;
+            }
+          }
+          if (i_group < 0) {
+            group_seed.append(n);
+            normal.append(vec3_t(0,0,0));
+            i_group = normal.size() - 1;
+          }
+          normal[i_group] += alpha*n;
           n_opt[id_node].addFace(n);
         } else {
           n_opt[id_node].addConstraint(n);
         }
       }
     }
-    for (int i = 0; i < num_bcs[id_node]; ++i) {
+    int num_groups = normal.size();
+    for (int i = 0; i < num_groups; ++i) {
       if (normal[i].abs() > 1e-12) {
         normal[i].normalise();
       }
     }
-    if (num_bcs[id_node] > 0) {
-      if (num_bcs[id_node] > 1) {
-        if (num_bcs[id_node] == 3) {
-          for (int i = 0; i < num_bcs[id_node]; ++i) {
-            for (int j = i + 1; j < num_bcs[id_node]; ++j) {
+    group_normals[id_node] = normal;
+    if (num_groups > 0) {
+      if (num_groups > 1) {
+        if (num_groups == 3) {
+          for (int i = 0; i < num_groups; ++i) {
+            for (int j = i + 1; j < num_groups; ++j) {
               vec3_t n = normal[i] + normal[j];
               if (n.abs() > 1e-12) {
                 n.normalise();
@@ -216,7 +336,7 @@ void BoundaryLayerOperation::computeBoundaryLayerVectors()
             }
           }
         } else {
-          for (int i = 0; i < num_bcs[id_node]; ++i) {
+          for (int i = 0; i < num_groups; ++i) {
             m_BoundaryLayerVectors[id_node] += normal[i];
           }
         }
@@ -266,7 +386,195 @@ void BoundaryLayerOperation::computeBoundaryLayerVectors()
   }
 
   computeNodeTypes();
+
+  //
+  // Knife edges: where two layer patches meet at nearly opposite normals (the trailing edge or
+  // the tip of a thin fin), the sum of the two code normals is a tiny vector whose direction is
+  // set by the taper of the two faces -- noise -- and the optimiser cannot help, because every
+  // vector in the bisecting plane is a minimum for it. The vector is built from the robust
+  // quantities instead: it lies in the plane of the two normals, perpendicular to the edge, and
+  // points the way the neighbourhood points.
+  //
+  {
+    const double cos_knife = -0.7; // the two sides more than 135 degrees apart
+    //
+    // ... and folded over the solid, not over the fluid: the fluid-side normals of a crevice narrower than 45
+    // degrees (ConcaveConvexKnife, 24 nodes of the ring where the pipe stands on the lid) are as far apart as
+    // those of a fin, but the bisector there is a proper column and the columns beside it follow it. A fold is
+    // convex when the cells of either side lie at or below the plane of the other (a thin fin: the bottom face a
+    // taper's width below the top face's plane; the lip where the pipe of ConcaveConvex leaves the box top, a
+    // solid wedge of 44 degrees: well below; the crevice: the other side far above).
+    //
+    // The test looks at the cells of the two groups only: at a corner where the knife meets a third face (the
+    // trailing edge of a wing ending on the fuselage, the fin root corners of ConcaveConvexKnife) the cells of that
+    // face belong to neither side.
+    //
+    auto convexFold = [&](vtkIdType id_node, const QVector<vec3_t> &groups, int i1, int i2) -> bool {
+      const vec3_t &n1 = groups[i1];
+      const vec3_t &n2 = groups[i2];
+      vec3_t x0;
+      m_Grid->GetPoint(id_node, x0.data());
+      vec3_t c[2] = { vec3_t(0,0,0), vec3_t(0,0,0) };
+      int    n[2] = { 0, 0 };
+      for (int i = 0; i < m_Part.n2cGSize(id_node); ++i) {
+        vtkIdType id_cell = m_Part.n2cGG(id_node, i);
+        if (!isSurface(id_cell, m_Grid) || !m_BoundaryLayerCodes.contains(cell_code->GetValue(id_cell))) continue;
+        EG_GET_CELL(id_cell, m_Grid);
+        vec3_t a, b, cc, xc(0,0,0);
+        for (int j = 0; j < num_pts; ++j) {
+          vec3_t x;
+          m_Grid->GetPoint(pts[j], x.data());
+          xc += x;
+          if (pts[j] == id_node) {
+            a = x;
+            m_Grid->GetPoint(pts[(j + num_pts - 1) % num_pts], b.data());
+            m_Grid->GetPoint(pts[(j + 1) % num_pts], cc.data());
+          }
+        }
+        xc *= 1.0/num_pts;
+        vec3_t u = b - a, v = cc - a;
+        vec3_t nc = u.cross(v);   // the orientation of the group normals
+        if (nc.abs() < 1e-12) continue;
+        nc.normalise();
+        int i_near = 0;
+        for (int k = 1; k < groups.size(); ++k) {
+          if (nc*groups[k] > nc*groups[i_near]) i_near = k;
+        }
+        if (i_near != i1 && i_near != i2) continue;   // a cell of another face at the corner
+        int g = (i_near == i1) ? 0 : 1;
+        c[g] += xc;
+        ++n[g];
+      }
+      if (n[0] == 0 || n[1] == 0) return false;
+      c[0] *= 1.0/n[0];
+      c[1] *= 1.0/n[1];
+      vec3_t d1 = c[1] - x0, d0 = c[0] - x0;
+      if (d1.abs() < 1e-300 || d0.abs() < 1e-300) return false;
+      d1.normalise();
+      d0.normalise();
+      const double sin_tol = 0.1;   // the other side at most 5.7 degrees above this side's plane
+      //
+      // ... and both sides continue to the same side of the fold: the two faces of a fin do. The saddle of
+      // ConcaveConvexKnife (the box top and the cube's end face, coplanar with opposite normals, one on each side
+      // of the corner: d0*d1 = -1) passes the two tests above through the equality and is no knife -- its column
+      // counted as a knife bisector put 95 low-quality tet faces into the prism columns beside it (2026-10-25).
+      //
+      return (n1*d1 < sin_tol) && (n2*d0 < sin_tol) && (d0*d1 > 0);
+    };
+    int num_knife = 0;
+    QVector<bool> knife(m_Grid->GetNumberOfPoints(), false);
+    m_KnifeNode.fill(false, m_Grid->GetNumberOfPoints());
+    for (vtkIdType id_node = 0; id_node < m_Grid->GetNumberOfPoints(); ++id_node) {
+      if (group_normals[id_node].size() != 2 || m_NodeTypes[id_node] != EdgeNode || m_SnapPoints[id_node].size() != 2) {
+        continue;
+      }
+      vec3_t n1 = group_normals[id_node][0];
+      vec3_t n2 = group_normals[id_node][1];
+      if (n1*n2 > cos_knife || !convexFold(id_node, group_normals[id_node], 0, 1)) {
+        continue;
+      }
+      knife[id_node] = true;
+      m_KnifeNode[id_node] = true;
+      QList<vtkIdType> snap = m_SnapPoints[id_node].values();
+      vec3_t x0, x1, x2;
+      m_Grid->GetPoint(id_node, x0.data());
+      m_Grid->GetPoint(snap[0], x1.data());
+      m_Grid->GetPoint(snap[1], x2.data());
+      vec3_t t = x2 - x1;
+      vec3_t d = n1 - n2;
+      vec3_t v = t.cross(d);
+      if (v.abs() < 1e-12) {
+        continue;
+      }
+      v.normalise();
+      // orientation: the way the vectors of the neighbourhood point; failing that, away from the neighbourhood
+      vec3_t v_ref(0,0,0);
+      vec3_t x_mean(0,0,0);
+      int n_neigh = 0;
+      for (int i = 0; i < m_Part.n2nGSize(id_node); ++i) {
+        vtkIdType id_neigh = m_Part.n2nGG(id_node, i);
+        if (m_BoundaryLayerNode[id_neigh]) {
+          v_ref += m_BoundaryLayerVectors[id_neigh];
+        }
+        vec3_t x;
+        m_Grid->GetPoint(id_neigh, x.data());
+        x_mean += x;
+        ++n_neigh;
+      }
+      if (v_ref.abs() < 0.1 && n_neigh > 0) {
+        v_ref = x0 - (1.0/n_neigh)*x_mean;
+      }
+      if (v_ref*v < 0) {
+        v *= -1;
+      }
+      m_BoundaryLayerVectors[id_node] = v;
+      ++num_knife;
+    }
+    //
+    // A corner where knife edges meet has no single edge to be perpendicular to; it takes the
+    // mean of the bisectors of the knife edges which end in it.
+    //
+    // A corner where a knife edge ends on another face (the trailing edge of a wing on the fuselage of TP1078,
+    // the fin root corners of ConcaveConvexKnife) has three groups of normals. Its own vector is the max-min
+    // column, which lies in the plane of the fin like a knife bisector (margin 3.5 degrees on the 7 degree wings,
+    // 2.2 on the knife case), and as a template for the columns of the face and root-line nodes beside it the
+    // vector is as worthless as a knife bisector: counted in full by the relaxation it laid the first ring of the
+    // wing face into the plane (TP1078 S0, 2026-10-25: face node 0.3 mm from the corner from its face normal to
+    // 15.7 degrees, the root-line node beside it from 46 to 16, and the prism over the wing triangle at the corner
+    // with all three columns in the plane twisted; the layer stopped at the four corners with 35 to 40 fatal
+    // nodes). The corner is a knife node for the weights (ShellLayer::knifeWeight); its vector stays.
+    //
+    int num_corner = 0;
+    int num_corner_face = 0;
+    for (vtkIdType id_node = 0; id_node < m_Grid->GetNumberOfPoints(); ++id_node) {
+      const QVector<vec3_t> &groups = group_normals[id_node];
+      if (groups.size() < 2 || m_NodeTypes[id_node] != CornerNode) {
+        continue;
+      }
+      bool knife_pair = false;
+      for (int i = 0; i < groups.size() && !knife_pair; ++i) {
+        for (int j = i + 1; j < groups.size() && !knife_pair; ++j) {
+          knife_pair = (groups[i]*groups[j] <= cos_knife && convexFold(id_node, groups, i, j));
+        }
+      }
+      if (!knife_pair) {
+        continue;
+      }
+      m_KnifeNode[id_node] = true;   // a knife-edge corner whatever its neighbours (the apex of a fin)
+      if (groups.size() > 2) {
+        ++num_corner_face;
+        continue;
+      }
+      //
+      // the knife-edge nodes next to it among its mesh neighbours: a corner has no snap points (addToSnapPoints
+      // gives them to normal and edge nodes only), and with the snap points this rule never fired -- "0 knife-edge
+      // corners" on every run of ConcaveConvexKnife, the apex vector came from the near-zero sum of two opposite
+      // group normals (2026-10-16)
+      //
+      vec3_t v(0,0,0);
+      int count = 0;
+      for (int i = 0; i < m_Part.n2nGSize(id_node); ++i) {
+        vtkIdType id_neigh = m_Part.n2nGG(id_node, i);
+        if (knife[id_neigh]) {
+          v += m_BoundaryLayerVectors[id_neigh];
+          ++count;
+        }
+      }
+      if (count > 0 && v.abs() > 1e-12) {
+        v.normalise();
+        m_BoundaryLayerVectors[id_node] = v;
+        ++num_corner;
+      }
+    }
+    if (num_knife > 0 || num_corner > 0 || num_corner_face > 0) {
+      cout << "boundary layer: " << num_knife << " knife-edge nodes and " << num_corner << " knife-edge corners got the edge-bisector vector; "
+           << num_corner_face << " corners where a knife edge ends on another face keep their vector and count as knife nodes" << endl;
+    }
+  }
+
   computeLimitPlaneNormals();
+  prepareBoundaryLayerVectors();
+  m_InitialLayerVectors = m_BoundaryLayerVectors;   // kept for the export: what the smoothing starts from
   writeBoundaryLayerVectors("blayer", 1);
   smoothBoundaryLayerVectors(m_NumBoundaryLayerVectorRelaxations);
   for (vtkIdType id_node = 0; id_node < m_Grid->GetNumberOfPoints(); ++id_node) {
@@ -294,7 +602,13 @@ void BoundaryLayerOperation::computeBoundaryLayerVectors()
         }
       }
     }
-    if (num_bcs[id_node] > 1 && m_BoundaryLayerVectors[id_node].abs() > 1e-12) {
+    //
+    // This second optimisation exists to put a vector back into the plane of an adjacent
+    // non-layer boundary (a symmetry plane) after the smoothing has moved it out. At a node
+    // which touches nothing but layer patches it has no constraint to enforce and would only
+    // undo the smoothing -- at exactly the edge and corner nodes the smoothing is there for.
+    //
+    if (num_bcs[id_node] > 1 && n_opt[id_node].hasConstraints() && m_BoundaryLayerVectors[id_node].abs() > 1e-12) {
       m_BoundaryLayerVectors[id_node] = n_opt[id_node](m_BoundaryLayerVectors[id_node]);
     }
     if (!checkVector(m_BoundaryLayerVectors[id_node])) {
@@ -305,6 +619,11 @@ void BoundaryLayerOperation::computeBoundaryLayerVectors()
     }
   }
   writeBoundaryLayerVectors("blayer", 3);
+  if (m_VectorsOnly) {
+    // the caller takes the directions only (the shell layer): the classical heights -- the gap limiter alone builds a
+    // CAD interface and casts a ray per node in six passes, twice -- would be computed for nothing
+    return;
+  }
 
   computeHeights();
   for (vtkIdType id_node = 0; id_node < m_Grid->GetNumberOfPoints(); ++id_node) {
@@ -383,6 +702,7 @@ void BoundaryLayerOperation::computeNodeTypes()
     else if (num_feature_edges[id_node] > 1) m_NodeTypes[id_node] = EdgeNode;
     else                                     m_NodeTypes[id_node] = NormalNode;
   }
+  storeNodeTypeFields(num_feature_edges);
   for (vtkIdType id_cell1 = 0; id_cell1 < m_Grid->GetNumberOfCells(); ++id_cell1) {
     if (isSurface(id_cell1, m_Grid)) {
       vec3_t n1 = cellNormal(m_Grid, id_cell1);
@@ -412,6 +732,29 @@ void BoundaryLayerOperation::computeNodeTypes()
         }
       }
     }
+  }
+}
+
+void BoundaryLayerOperation::storeNodeTypeFields(const QVector<int> &num_feature_edges)
+{
+  //
+  // The classification is written to the grid -- node_layer_type: 0 = not a surface node, 1 = normal, 2 = edge,
+  // 3 = corner; node_feature_edges: the feature edges at the node -- so that a case shows which type the layer
+  // gave a node: the picker's 'n' prints it, the batch driver's --node-types saves a case with it (Oliver 2026-10-16).
+  //
+  QVector<bool> on_surface(m_Grid->GetNumberOfPoints(), false);
+  for (vtkIdType id_cell = 0; id_cell < m_Grid->GetNumberOfCells(); ++id_cell) {
+    if (!isSurface(id_cell, m_Grid)) continue;
+    EG_GET_CELL(id_cell, m_Grid);
+    for (int i = 0; i < num_pts; ++i) on_surface[pts[i]] = true;
+  }
+  EG_VTKDCN(vtkIntArray, layer_type, m_Grid, "node_layer_type");
+  EG_VTKDCN(vtkIntArray, feature_edges, m_Grid, "node_feature_edges");
+  for (vtkIdType id_node = 0; id_node < m_Grid->GetNumberOfPoints(); ++id_node) {
+    int t = 0;
+    if (on_surface[id_node]) t = (m_NodeTypes[id_node] == CornerNode) ? 3 : ((m_NodeTypes[id_node] == EdgeNode) ? 2 : 1);
+    layer_type->SetValue(id_node, t);
+    feature_edges->SetValue(id_node, num_feature_edges[id_node]);
   }
 }
 
@@ -511,12 +854,16 @@ void BoundaryLayerOperation::smoothBoundaryLayerVectors(int n_iter, double w_iso
               vec3_t u = m_BoundaryLayerVectors[id_snap] - (m_BoundaryLayerVectors[id_snap]*n_edge)*m_BoundaryLayerVectors[id_snap];
               vec3_t v = x_node - x_snap;
               v.normalise();
-              double w = w_iso + w_dir*(u*v);
+              double w = neighbourWeight(id_node, id_snap)*(w_iso + w_dir*(u*v));
               w_total += w;
               v_new[id_node] += w*m_BoundaryLayerVectors[id_snap];
             }
             //v_new[id_node].normalise();
-            v_new[id_node] *= 1.0/w_total;
+            if (w_total > 1e-300) {
+              v_new[id_node] *= 1.0/w_total;
+            } else {
+              v_new[id_node] = m_BoundaryLayerVectors[id_node];   // every neighbour weighted out: the node keeps its vector
+            }
 
             // apply limit plane if required
             /*
@@ -540,6 +887,7 @@ void BoundaryLayerOperation::smoothBoundaryLayerVectors(int n_iter, double w_iso
     }
     m_BoundaryLayerVectors = v_new;
     correctBoundaryLayerVectors();
+    constrainBoundaryLayerVectors();
   }
 }
 
@@ -612,41 +960,21 @@ void BoundaryLayerOperation::writeBoundaryLayerVectors(QString file_name, int co
 
 void BoundaryLayerOperation::computeDesiredHeights()
 {
-  EG_VTKDCN(vtkDoubleArray, cl, m_Grid, "node_meshdensity_desired");
   //
-  // As a hack we will take the minimal height as the height for the first prism for the whole mesh
-  // This can be improved if (and when) we decide to go ahead with improving enGrid for use with DrNUM
-  //
-  double h_min = 1e10;
-  for (vtkIdType id_node = 0; id_node < m_Grid->GetNumberOfPoints(); ++id_node) {
-    if (m_BoundaryLayerNode[id_node]) {
-      vec3_t x;
-      m_Grid->GetPoint(id_node, x.data());
-      h_min = std::min(m_ELSManagerBLayer.minEdgeLength(x), h_min);
-    }
-  }
-  //
-  // compute the heights (valid for the whole boundary layer)
+  // Build the layer height profile from the user-specified first layer height,
+  // stretching ratio and number of layers.
   //
   std::vector<double> y_layer;
   {
-    double dy     = h_min;
-    double dy_max = m_FarfieldRatio * h_min;
-    bool   done   = false;
-    //
+    double dy = m_FirstLayerHeight;
     y_layer.push_back(0.0);
-    y_layer.push_back(h_min);
-    //
-    while (!done) {
+    y_layer.push_back(dy);
+    for (int i = 1; i < m_NumDesiredLayers; ++i) {
       dy *= m_StretchingRatio;
-      if (dy > dy_max) {
-        dy   = dy_max;
-        done = true;
-      }
       y_layer.push_back(y_layer.back() + dy);
     }
     //
-    // add buffer layers
+    // add buffer layers at the last growth ratio
     //
     for (int i = 0; i < m_NumBufferLayers; ++i) {
       y_layer.push_back(y_layer.back() + dy);
@@ -656,11 +984,11 @@ void BoundaryLayerOperation::computeDesiredHeights()
   for (int i = 0; i < y_layer.size(); ++i) {
     m_RelativeHeights[i] = y_layer[i]/y_layer.back();
   }
+  m_DesiredTotalHeight = y_layer.back();
   //
   // first pass (initial height)
   //
   m_Height.fill(0, m_Grid->GetNumberOfPoints());
-  int k = 1;
   for (vtkIdType id_node = 0; id_node < m_Grid->GetNumberOfPoints(); ++id_node) {
     if (m_BoundaryLayerNode[id_node]) {
       m_Height[id_node] = y_layer.back();
@@ -746,10 +1074,12 @@ void BoundaryLayerOperation::computeHeights()
   computeDesiredHeights();
   cout << "initial boundary layer heights computed" << endl;
   // avoid collisions
-  limitHeights(1.0);
-
-  // limit face size and angle difference
-  //limitSizeAndAngleErrors();
+  if (m_GapMode != 1) {
+    limitHeights(1.0);
+  }
+  if (m_GapMode >= 1) {
+    limitHeightsByMedialDistance();
+  }
 
 
   // The mesh smoothing methods start here
@@ -780,14 +1110,12 @@ void BoundaryLayerOperation::computeHeights()
     }
   }
 
-  limitHeights(1.0);
+  if (m_GapMode != 1) {
+    limitHeights(1.0);
+  }
+  limitSizeAndAngleErrors();  // clip to face-quality limits (area ratio, top/bottom angle)
 
-  //laplacianIntersectSmoother(on_boundary);
-  //angleSmoother(on_boundary, is_convex, grid_pnts);
-  smoothUsingBLVectors();
-  limitHeights(1.0);
-
-  // laplacian smoothing
+  // laplacian smoothing (warm-start for gradient descent)
   {
     QVector<double> h_safe = m_Height;
     for (int iter = 0; iter < m_NumBoundaryLayerHeightRelaxations; ++iter) {
@@ -813,85 +1141,9 @@ void BoundaryLayerOperation::computeHeights()
     }
   }
 
-  //limitHeights(1.0);
+  smoothShellHeights();   // snapshots m_Height internally as h_start
 
   cout << "heights computed" << endl;
-}
-
-void BoundaryLayerOperation::createSmoothShell()
-{
-  // Set grid to normal*height
-  QVector<vec3_t> x_org(m_Grid->GetNumberOfPoints(), vec3_t(0,0,0));
-  QVector<vec3_t> x_new(m_Grid->GetNumberOfPoints(), vec3_t(0,0,0));
-  for (vtkIdType id_node = 0; id_node < m_Grid->GetNumberOfPoints(); ++id_node) {
-    vec3_t x(0,0,0);
-    m_Grid->GetPoint(id_node, x_org[id_node].data());
-    x_new[id_node] = x_org[id_node] + m_Height[id_node]*m_BoundaryLayerVectors[id_node];
-    m_Grid->GetPoints()->SetPoint(id_node, x_new[id_node].data());
-  }
-
-  // extract wall boundaries to a separate grid
-  EG_VTKSP(vtkEgBoundaryCodesFilter, extract_wall);
-  EG_VTKSP(vtkUnstructuredGrid, wall_grid);
-  extract_wall->SetInputData(m_Grid);
-  extract_wall->SetBoundaryCodes(m_BoundaryLayerCodes);
-  extract_wall->Update();
-  if (!extract_wall->GetOutput() ||
-      extract_wall->GetOutput()->GetNumberOfCells() == 0 ||
-      extract_wall->GetOutput()->GetNumberOfPoints() == 0) {
-    allocateGrid(m_ShellGrid, 0, 0);
-    for (vtkIdType id_node = 0; id_node < m_Grid->GetNumberOfPoints(); ++id_node) {
-      if (m_BoundaryLayerNode[id_node]) {
-        m_Grid->GetPoints()->SetPoint(id_node, x_org[id_node].data());
-      }
-    }
-    return;
-  }
-
-  EG_VTKSP(vtkDataSetSurfaceFilter, grid_to_pdata);
-  grid_to_pdata->SetInputConnection(extract_wall->GetOutputPort());
-  EG_VTKSP(vtkLinearSubdivisionFilter, subdiv);
-  subdiv->SetInputConnection(grid_to_pdata->GetOutputPort());
-  subdiv->SetNumberOfSubdivisions(1);
-
-  EG_VTKSP(vtkWindowedSincPolyDataFilter, smooth);
-  smooth->SetInputConnection(subdiv->GetOutputPort());
-  smooth->BoundarySmoothingOn();
-  smooth->FeatureEdgeSmoothingOff();
-  smooth->SetFeatureAngle(180);
-  smooth->SetEdgeAngle(180);
-  smooth->SetNumberOfIterations(100);
-  smooth->NormalizeCoordinatesOn();
-  double pb = m_ShellPassBand;
-  cout << "pass-band = " << pb << endl;
-  smooth->SetPassBand(pb);
-  smooth->Update();
-
-  /*
-  EG_VTKSP(vtkSmoothPolyDataFilter, smooth);
-  smooth->SetInputConnection(subdiv->GetOutputPort());
-  smooth->SetNumberOfIterations(10);
-  smooth->SetRelaxationFactor(0.1);
-  smooth->FeatureEdgeSmoothingOff();
-  smooth->BoundarySmoothingOn();
-  smooth->Update();
-  */
-
-
-  EG_VTKSP(vtkEgPolyDataToUnstructuredGridFilter, pdata_to_grid);
-  //pdata_to_grid->SetInputConnection(smooth->GetOutputPort());
-  pdata_to_grid->SetInputConnection(subdiv->GetOutputPort());
-  pdata_to_grid->Update();
-  makeCopy(pdata_to_grid->GetOutput(), m_ShellGrid);
-
-  writeGrid(m_ShellGrid, "shell");
-
-  // reset grid to original points
-  for (vtkIdType id_node = 0; id_node < m_Grid->GetNumberOfPoints(); ++id_node) {
-    if (m_BoundaryLayerNode[id_node]) {
-      m_Grid->GetPoints()->SetPoint(id_node, x_org[id_node].data());
-    }
-  }
 }
 
 double BoundaryLayerOperation::largestAngle(vtkIdType id_node1, vtkIdType id_node2)
@@ -954,88 +1206,6 @@ void BoundaryLayerOperation::writeWallGrid(QString file_name, int counter)
   EG_VTKSP(vtkUnstructuredGrid, wall_grid);
   wall_part.extractToVtkGrid(wall_grid);
   writeGrid(wall_grid, file_name);
-}
-
-void BoundaryLayerOperation::smoothUsingBLVectors()
-{
-  // create shell
-  createSmoothShell();
-  newHeightFromShellIntersect(1.0);
-  return;
-
-  EG_VTKDCC(vtkIntArray, cell_code, m_Grid, "cell_code");
-
-  QList<vtkIdType> bad_cells;
-
-  double w_iso = 1.0;
-  double w_dir = 0.0;
-  double dw    = 0.01;
-
-  int iter = 0;
-
-  int last_num_bad = m_Grid->GetNumberOfCells();
-
-  //snapAllVectorsToShell(m_ShellGrid);
-  //return;
-
-  smoothBoundaryLayerVectors(m_NumBoundaryLayerVectorRelaxations, w_iso, w_dir);
-
-  QVector<vec3_t> old_vecs = m_BoundaryLayerVectors;
-  QVector<double> old_height = m_Height;
-
-  do {
-    bad_cells.clear();
-    for (vtkIdType id_cell = 0; id_cell < m_Grid->GetNumberOfCells(); ++id_cell) {
-      if (m_BoundaryLayerCodes.contains(cell_code->GetValue(id_cell))) {
-        if (!faceFine(id_cell, 1.0)) {
-          bad_cells.append(id_cell);
-        }
-      }
-    }
-    cout << "found " << bad_cells.size() << " distorted faces" << endl;
-
-    if (bad_cells.size() > 0) {
-      if (bad_cells.size() < last_num_bad) {
-        last_num_bad = bad_cells.size();
-        old_vecs = m_BoundaryLayerVectors;
-        old_height = m_Height;
-        smoothBoundaryLayerVectors(m_NumBoundaryLayerVectorRelaxations, w_iso, w_dir);
-        newHeightFromShellIntersect(1.0);
-      } else {
-        cout << "cannot fix completely -- terminating the loop!" << endl;
-        //cout << "moving to global under relaxation now ..." << endl;
-        m_BoundaryLayerVectors = old_vecs;
-        m_Height = old_height;
-        break;
-      }
-    }
-    w_iso -= dw;
-    w_dir += dw;
-    ++iter;
-  } while (bad_cells.size() > 0 && w_iso >= 0.0);
-
-  /*
-  double relax = 0.95;
-
-  do {
-
-    cout << "relaxation factor: " << relax << endl;
-    newHeightFromShellIntersect(shell_grid, relax);
-
-    bad_cells.clear();
-    for (vtkIdType id_cell = 0; id_cell < m_Grid->GetNumberOfCells(); ++id_cell) {
-      if (m_BoundaryLayerCodes.contains(cell_code->GetValue(id_cell))) {
-        if (!faceFine(id_cell, 1.0)) {
-          bad_cells.append(id_cell);
-        }
-      }
-    }
-    cout << "found " << bad_cells.size() << " distorted faces" << endl;
-    relax -= 0.05;
-  } while (bad_cells.size() > 0 && relax >= 0.25);
-  */
-
-  //swapEdgesToMatchShell(shell_grid, deg2rad(5.0));
 }
 
 bool BoundaryLayerOperation::checkVectorForNode(vec3_t v, vtkIdType id_node)
@@ -1140,43 +1310,6 @@ void BoundaryLayerOperation::snapAllVectorsToShell(vtkUnstructuredGrid *shell_gr
   correctBoundaryLayerVectors();
 }
 
-// Compute intersection points with a shell following m_BoundaryLayerVector
-// Updates m_Height
-void BoundaryLayerOperation::newHeightFromShellIntersect(double relax)
-{
-  if (!m_ShellGrid || m_ShellGrid->GetNumberOfCells() == 0 || m_ShellGrid->GetNumberOfPoints() == 0) {
-    return;
-  }
-  CgalTriCadInterface cad(m_ShellGrid);
-  for (vtkIdType id_node = 0; id_node < m_Grid->GetNumberOfPoints(); ++id_node) {
-    if (m_BoundaryLayerNode[id_node]) {
-      vec3_t x;
-      m_Grid->GetPoint(id_node, x.data());
-      QVector<QPair<vec3_t, vtkIdType> > intersections;
-      cad.computeIntersections(x, m_BoundaryLayerVectors[id_node], intersections);
-      double h = 2*m_Height[id_node];
-      bool found = false;
-      vec3_t layer_vector = m_BoundaryLayerVectors[id_node];
-      for (int i = 0; i < intersections.size(); ++i) {
-        vec3_t xi = intersections[i].first;
-        vec3_t vi = xi - x;
-        if (vi*m_BoundaryLayerVectors[id_node] > 0) {
-          double hi = vi.abs();
-          if (hi < h) {
-            h = hi;
-            layer_vector = vi.normalise();
-            found = true;
-          }
-        }
-      }
-      if (found) {
-        m_Height[id_node] = relax*h;
-        m_BoundaryLayerVectors[id_node] = layer_vector;
-      }
-    }
-  }
-}
-
 void BoundaryLayerOperation::limitSizeAndAngleErrors()
 {
   bool done;
@@ -1242,6 +1375,367 @@ void BoundaryLayerOperation::limitSizeAndAngleErrors()
   } while (!done);
 }
 
+
+void BoundaryLayerOperation::smoothShellHeights()
+{
+  EG_VTKDCC(vtkIntArray, cell_code, m_Grid, "cell_code");
+
+  vtkIdType num_nodes = m_Grid->GetNumberOfPoints();
+
+  // snapshot heights at smoother entry — used for per-node bounds
+  const QVector<double> h_start = m_Height;
+
+  // --- Pre-computation: is_fixed, wall/shell positions ---
+
+  QVector<bool> is_fixed(num_nodes, false);
+  for (vtkIdType id_node = 0; id_node < num_nodes; ++id_node) {
+    if (!m_BoundaryLayerNode[id_node]) {
+      is_fixed[id_node] = true;
+      continue;
+    }
+    if (m_NodeTypes[id_node] == CornerNode) {
+      is_fixed[id_node] = true;
+      continue;
+    }
+    for (int i = 0; i < m_Part.n2cGSize(id_node); ++i) {
+      vtkIdType id_cell = m_Part.n2cGG(id_node, i);
+      if (isSurface(id_cell, m_Grid) && !m_BoundaryLayerCodes.contains(cell_code->GetValue(id_cell))) {
+        is_fixed[id_node] = true;
+        break;
+      }
+    }
+  }
+
+  QVector<vec3_t> x_wall(num_nodes);
+  QVector<vec3_t> x_shell(num_nodes);
+  for (vtkIdType i = 0; i < num_nodes; ++i) {
+    m_Grid->GetPoint(i, x_wall[i].data());
+    if (m_BoundaryLayerNode[i]) {
+      x_shell[i] = x_wall[i] + m_Height[i] * m_BoundaryLayerVectors[i];
+    } else {
+      x_shell[i] = x_wall[i];
+    }
+  }
+
+  // --- Pre-compute edge topology ---
+  // Per node: edges with (face1, face2) vertex triples for error evaluation
+  // Global: all unique BL edges for convergence check
+
+  struct EdgeInfo {
+    std::array<vtkIdType, 3> face1;
+    std::array<vtkIdType, 3> face2;
+  };
+
+  QVector<QVector<EdgeInfo>> node_edges(num_nodes);
+  QVector<EdgeInfo> all_bl_edges;
+  vtkSmartPointer<vtkIdList> face_pts = vtkSmartPointer<vtkIdList>::New();
+
+  for (vtkIdType id_node = 0; id_node < num_nodes; ++id_node) {
+    if (!m_BoundaryLayerNode[id_node]) continue;
+
+    for (int i = 0; i < m_Part.n2nGSize(id_node); ++i) {
+      vtkIdType id_neigh = m_Part.n2nGG(id_node, i);
+      if (!m_BoundaryLayerNode[id_neigh]) continue;
+
+      QVector<vtkIdType> edge_faces;
+      m_Part.getEdgeFaces(id_node, id_neigh, edge_faces);
+      if (edge_faces.size() != 2) continue;
+
+      bool both_bl = true;
+      for (int j = 0; j < 2; ++j) {
+        if (!m_BoundaryLayerCodes.contains(cell_code->GetValue(edge_faces[j]))) {
+          both_bl = false;
+          break;
+        }
+      }
+      if (!both_bl) continue;
+
+      m_Grid->GetCellPoints(edge_faces[0], face_pts);
+      if (face_pts->GetNumberOfIds() != 3) continue;
+      EdgeInfo ei;
+      for (int k = 0; k < 3; ++k) ei.face1[k] = face_pts->GetId(k);
+
+      m_Grid->GetCellPoints(edge_faces[1], face_pts);
+      if (face_pts->GetNumberOfIds() != 3) continue;
+      for (int k = 0; k < 3; ++k) ei.face2[k] = face_pts->GetId(k);
+
+      if (!is_fixed[id_node]) {
+        node_edges[id_node].append(ei);
+      }
+      if (id_neigh > id_node) {
+        all_bl_edges.append(ei);
+      }
+    }
+  }
+
+  // --- Cross-edges: for each BL triangle (id_node, A, B), also add the dihedral at
+  // edge (A, B) to node_edges[id_node].  Moving id_node changes the normal of triangle
+  // (id_node, A, B) and thus the dihedral at (A, B), but that change is invisible to
+  // evalError unless we include the cross-edge.  The evalError lambda already substitutes
+  // x_trial for any vertex == id_node, so no change to the lambda is required.
+
+  for (vtkIdType id_node = 0; id_node < num_nodes; ++id_node) {
+    if (is_fixed[id_node] || !m_BoundaryLayerNode[id_node]) continue;
+
+    for (int ci = 0; ci < m_Part.n2cGSize(id_node); ++ci) {
+      vtkIdType id_cell = m_Part.n2cGG(id_node, ci);
+      if (!isSurface(id_cell, m_Grid)) continue;
+      if (!m_BoundaryLayerCodes.contains(cell_code->GetValue(id_cell))) continue;
+
+      m_Grid->GetCellPoints(id_cell, face_pts);
+      if (face_pts->GetNumberOfIds() != 3) continue;
+
+      // find the two neighbours (not id_node) — these form the cross-edge
+      vtkIdType A = -1, B = -1;
+      for (int k = 0; k < 3; ++k) {
+        vtkIdType pt = face_pts->GetId(k);
+        if (pt != id_node) { if (A == -1) A = pt; else B = pt; }
+      }
+      if (!m_BoundaryLayerNode[A] || !m_BoundaryLayerNode[B]) continue;
+
+      // get the two faces sharing cross-edge (A, B)
+      QVector<vtkIdType> cross_faces;
+      m_Part.getEdgeFaces(A, B, cross_faces);
+      if (cross_faces.size() != 2) continue;
+
+      bool both_bl = true;
+      for (int j = 0; j < 2; ++j) {
+        if (!m_BoundaryLayerCodes.contains(cell_code->GetValue(cross_faces[j]))) {
+          both_bl = false; break;
+        }
+      }
+      if (!both_bl) continue;
+
+      // confirm id_cell is one of the two cross_faces (id_node is a vertex of a face
+      // adjacent to cross-edge (A, B))
+      if (cross_faces[0] != id_cell && cross_faces[1] != id_cell) continue;
+
+      EdgeInfo cross_ei;
+      m_Grid->GetCellPoints(cross_faces[0], face_pts);
+      if (face_pts->GetNumberOfIds() != 3) continue;
+      for (int k = 0; k < 3; ++k) cross_ei.face1[k] = face_pts->GetId(k);
+      m_Grid->GetCellPoints(cross_faces[1], face_pts);
+      if (face_pts->GetNumberOfIds() != 3) continue;
+      for (int k = 0; k < 3; ++k) cross_ei.face2[k] = face_pts->GetId(k);
+
+      node_edges[id_node].append(cross_ei);
+    }
+  }
+
+  // --- Error evaluation: worst (1 - cos(α - θ_max)) across incident shell edges above threshold ---
+  // Pure minimax angle — no height-deviation penalty.
+  // Shell collapse is prevented by constraining the search range to [LowerFraction·h_start, UpperFactor·h_start].
+
+  const double cos_threshold = cos(m_MaxShellAngle);
+  const double sin_threshold = sin(m_MaxShellAngle);
+
+  auto evalError = [&](vtkIdType id_node, double h_trial) -> double {
+    double f1_max = 0;
+    vec3_t x_trial = x_wall[id_node] + h_trial * m_BoundaryLayerVectors[id_node];
+    for (const auto& ei : node_edges[id_node]) {
+      vec3_t p0 = (ei.face1[0] == id_node) ? x_trial : x_shell[ei.face1[0]];
+      vec3_t p1 = (ei.face1[1] == id_node) ? x_trial : x_shell[ei.face1[1]];
+      vec3_t p2 = (ei.face1[2] == id_node) ? x_trial : x_shell[ei.face1[2]];
+      vec3_t n1 = GeometryTools::triNormal(p0, p1, p2);
+
+      vec3_t q0 = (ei.face2[0] == id_node) ? x_trial : x_shell[ei.face2[0]];
+      vec3_t q1 = (ei.face2[1] == id_node) ? x_trial : x_shell[ei.face2[1]];
+      vec3_t q2 = (ei.face2[2] == id_node) ? x_trial : x_shell[ei.face2[2]];
+      vec3_t n2 = GeometryTools::triNormal(q0, q1, q2);
+
+      if (n1.abs() < 1e-20 || n2.abs() < 1e-20) continue;
+      n1.normalise();
+      n2.normalise();
+
+      double cos_alpha = n1 * n2;
+      cos_alpha = max(-1.0, min(1.0, cos_alpha));
+      // only count angles that exceed the convergence threshold;
+      // use 1 - cos(α - θ_max) so the error starts at 0 right at the threshold
+      if (cos_alpha < cos_threshold) {
+        double sin_alpha  = sqrt(max(0.0, 1.0 - cos_alpha * cos_alpha));
+        double cos_excess = cos_alpha * cos_threshold + sin_alpha * sin_threshold;
+        f1_max = max(f1_max, 1.0 - cos_excess);
+      }
+    }
+    return f1_max;
+  };
+
+  // --- Gauss-Seidel sweeps: golden section search per node ---
+  // m_SmoothShellLowerFraction : lower height fraction (e.g. 0.5 → never below 50% of h_start)
+  // m_SmoothShellUpperFactor   : upper height factor  (e.g. 2.0 → never above 200% of h_start)
+  // Each node is minimised to ~1e-6 relative precision per sweep via golden section search.
+
+  const int    max_sweeps = m_SmoothShellIterations;
+  const double phi        = 0.6180339887498949;  // (√5 - 1) / 2
+  const int    gs_iters   = 30;                  // φ^30 ≈ 1e-6 relative precision
+
+  EG_VTKDCN(vtkLongArray_t, dbg_node_index, m_Grid, "node_index");
+
+  int    sweep;
+  double max_angle = 0;
+
+  for (sweep = 0; sweep < max_sweeps; ++sweep) {
+
+    for (vtkIdType id_node = 0; id_node < num_nodes; ++id_node) {
+      if (is_fixed[id_node] || !m_BoundaryLayerNode[id_node]) continue;
+      if (node_edges[id_node].isEmpty()) continue;
+      if (h_start[id_node] < 1e-20) continue;
+      if (dbg_node_index->GetValue(id_node) == 1257) {
+        int debug_nop = 0;
+      }
+
+      double h_lo  = m_SmoothShellLowerFraction * h_start[id_node];
+      double h_hi  = m_SmoothShellUpperFactor   * h_start[id_node];
+      if (h_lo >= h_hi) h_lo = 0.5 * h_hi;
+
+      double h_cur = m_Height[id_node];
+      double e_cur = evalError(id_node, h_cur);  // baseline cost at current height
+
+      // Golden section search for minimum of evalError over [h_lo, h_hi]
+      double a = h_lo, b = h_hi;
+      double c = b - phi * (b - a);
+      double d = a + phi * (b - a);
+      double fc = evalError(id_node, c);
+      double fd = evalError(id_node, d);
+      for (int k = 0; k < gs_iters; ++k) {
+        if (fc < fd) {
+          b = d;  d = c;  fd = fc;
+          c = b - phi * (b - a);
+          fc = evalError(id_node, c);
+        } else {
+          a = c;  c = d;  fc = fd;
+          d = a + phi * (b - a);
+          fd = evalError(id_node, d);
+        }
+      }
+      double h_new = 0.5 * (a + b);
+      double e_new = min(fc, fd);  // fc ≈ fd ≈ evalError(h_new) after convergence
+
+      // only apply if there is a genuine improvement; this prevents the flat-region
+      // tie-breaking bug where evalError=0 everywhere causes golden section to converge
+      // to h_hi (= UpperFactor × h_start), creating spikes in locally flat areas
+      if (e_new < e_cur) {
+        // face-quality guard: if moving upward, cap at max face-quality-safe height
+        if (h_new > h_cur) {
+          h_new = maxAllowedHeightForNode(id_node, h_cur, h_new);
+        }
+        m_Height[id_node] = h_new;
+        x_shell[id_node] = x_wall[id_node] + h_new * m_BoundaryLayerVectors[id_node];
+      }
+      // else: no improvement (flat region / zero-error plateau) → keep current height
+    }
+
+    // --- Convergence check: max dihedral angle across all BL shell edges ---
+
+    max_angle = 0;
+    for (const auto& e : all_bl_edges) {
+      vec3_t n1 = GeometryTools::triNormal(x_shell[e.face1[0]], x_shell[e.face1[1]], x_shell[e.face1[2]]);
+      vec3_t n2 = GeometryTools::triNormal(x_shell[e.face2[0]], x_shell[e.face2[1]], x_shell[e.face2[2]]);
+      if (n1.abs() < 1e-20 || n2.abs() < 1e-20) continue;
+      max_angle = max(max_angle, GeometryTools::angle(n1, n2));
+    }
+
+    if (max_angle <= m_MaxShellAngle) break;
+  }
+
+  cout << "smoothShellHeights: " << sweep << " iterations, final max shell edge angle = " << GeometryTools::rad2deg(max_angle) << " deg" << endl;
+
+  // --- Post-processing: 3D Laplacian smoothing of the outer shell surface ---
+  // Moves each shell node toward the mean of its BL neighbours' shell positions in 3D,
+  // then updates both m_Height and m_BoundaryLayerVectors to reflect the new position.
+  // This removes residual positional noise that the angle optimizer leaves untouched
+  // (e.g. nodes where all dihedrals are already below threshold and e_cur = 0).
+  // Projecting back onto the existing BL vector would be wrong on curved surfaces
+  // where neighbours have different BL directions; a full 3D update is correct.
+  // Safety: h_lo/h_hi clamp + faceFine check (prism quality) + evalError guard (angles).
+
+  const int    laplacian_sweeps = m_LaplaceShellSweeps;
+  const double laplacian_omega  = m_LaplaceShellOmega;
+
+  for (int ls = 0; ls < laplacian_sweeps; ++ls) {
+    for (vtkIdType id_node = 0; id_node < num_nodes; ++id_node) {
+      if (is_fixed[id_node] || !m_BoundaryLayerNode[id_node]) continue;
+      if (h_start[id_node] < 1e-20) continue;
+
+      // 3D mean of BL-neighbour shell positions
+      vec3_t x_lap(0, 0, 0);
+      int    nb_count = 0;
+      for (int i = 0; i < m_Part.n2nGSize(id_node); ++i) {
+        vtkIdType id_neigh = m_Part.n2nGG(id_node, i);
+        if (!m_BoundaryLayerNode[id_neigh]) continue;
+        x_lap += x_shell[id_neigh];
+        ++nb_count;
+      }
+      if (nb_count == 0) continue;
+      x_lap *= (1.0 / nb_count);
+
+      // blend toward Laplacian target
+      vec3_t x_new = (1.0 - laplacian_omega) * x_shell[id_node]
+                   +        laplacian_omega   * x_lap;
+
+      // decompose into new height + new unit direction
+      vec3_t delta = x_new - x_wall[id_node];
+      double h_new = delta.abs();
+      if (h_new < 1e-20) continue;
+      vec3_t bl_new = (1.0 / h_new) * delta;
+
+      // clamp height to safety bounds, re-sync position
+      double h_lo = m_SmoothShellLowerFraction * h_start[id_node];
+      double h_hi = m_SmoothShellUpperFactor   * h_start[id_node];
+      h_new = max(h_lo, min(h_new, h_hi));
+      x_new = x_wall[id_node] + h_new * bl_new;
+
+      // save old state and evaluate baseline error (uses old bl_vec)
+      double h_old  = m_Height[id_node];
+      vec3_t bl_old = m_BoundaryLayerVectors[id_node];
+      vec3_t xs_old = x_shell[id_node];
+      double e_cur  = evalError(id_node, h_old);
+
+      // temporarily apply new state so health checks use it
+      m_Height[id_node]               = h_new;
+      m_BoundaryLayerVectors[id_node] = bl_new;
+      x_shell[id_node]                = x_new;
+
+      // dihedral angle guard (evalError now resolves x_trial via the new bl_vec)
+      bool ok = (evalError(id_node, h_new) <= e_cur);
+
+      // prism face-quality guard (faceFine reads m_Height and m_BoundaryLayerVectors)
+      for (int ci = 0; ci < m_Part.n2cGSize(id_node) && ok; ++ci) {
+        vtkIdType id_cell = m_Part.n2cGG(id_node, ci);
+        if (!isSurface(id_cell, m_Grid)) continue;
+        if (!m_BoundaryLayerCodes.contains(cell_code->GetValue(id_cell))) continue;
+        if (!faceFine(id_cell, 1.0)) ok = false;
+      }
+
+      if (!ok) {
+        // revert — keep both h and bl_vec in sync
+        m_Height[id_node]               = h_old;
+        m_BoundaryLayerVectors[id_node] = bl_old;
+        x_shell[id_node]                = xs_old;
+      }
+    }
+  }
+}
+
+double BoundaryLayerOperation::maxAllowedHeightForNode(vtkIdType id_node, double h_lo, double h_hi)
+{
+  EG_VTKDCC(vtkIntArray, cell_code, m_Grid, "cell_code");
+  double h_saved = m_Height[id_node];
+  for (int k = 0; k < 20; ++k) {
+    double h_mid = 0.5 * (h_lo + h_hi);
+    m_Height[id_node] = h_mid;
+    bool passes = true;
+    for (int i = 0; i < m_Part.n2cGSize(id_node) && passes; ++i) {
+      vtkIdType id_cell = m_Part.n2cGG(id_node, i);
+      if (!isSurface(id_cell, m_Grid)) continue;
+      if (!m_BoundaryLayerCodes.contains(cell_code->GetValue(id_cell))) continue;
+      if (!faceFine(id_cell, 1.0)) passes = false;
+    }
+    if (passes) h_lo = h_mid; else h_hi = h_mid;
+  }
+  m_Height[id_node] = h_saved;
+  return h_lo;
+}
 
 void BoundaryLayerOperation::angleSmoother(const QVector<bool>& on_boundary, const QVector<bool>& is_convex, QVector<vec3_t>& grid_pnts)
 {
@@ -1471,6 +1965,125 @@ void BoundaryLayerOperation::limitHeights(double safety_factor)
 
 }
 
+void BoundaryLayerOperation::limitHeightsByMedialDistance()
+{
+  //
+  // The exact distance function of the layer walls is sampled along every column: the nearest wall
+  // point of x0 + s*v stays close to the column's foot until the column crosses the medial surface,
+  // where it jumps to another part of the wall. That crossing is the longest collision-free column.
+  // The cap applies only where the wall met there faces the column (a throat, a thin gap, the far
+  // side of a slot); an oblique meeting (a 90 degree corner) is left to the vector smoothing, whose
+  // sheared columns keep the layer continuous there. Non-layer patches are not part of the wall: a
+  // column along a symmetry plane or an inlet must not be capped by it.
+  //
+  QVector<vtkIdType> layer_faces;
+  getSurfaceCells(m_BoundaryLayerCodes, layer_faces, m_Grid);
+  MeshPartition wall_part(m_Grid);
+  wall_part.setCells(layer_faces);
+  EG_VTKSP(vtkUnstructuredGrid, wall_grid);
+  wall_part.extractToVtkGrid(wall_grid);
+  CgalTriCadInterface cad(wall_grid);
+
+  const double alpha    = 2*m_MaxHeightInGaps;   // the fraction of the half gap a layer may take: the fixed point of the ray limiter
+  const double cos_meet = cos(m_GapMeetingAngle);
+  int    num_capped = 0;
+  int    num_oblique = 0;
+  double h_cut_max = 0;
+
+  // diagnosis (ENGRID_GAP_DEBUG set): one line per layer node -- id, foot, step, length marched, reason 0/1/2 =
+  // none/capped/oblique, n.v and d at the jump
+  QFile debug_file(GuiMainWindow::pointer()->getCwd() + "/gap_debug.csv");
+  QTextStream debug;
+  if (getenv("ENGRID_GAP_DEBUG")) {
+    debug_file.open(QIODevice::WriteOnly);
+    debug.setDevice(&debug_file);
+    debug << "id,x,y,z,step,s_free,reason,nv,d_jump,dp_jump\n";
+  }
+
+  for (vtkIdType id_node = 0; id_node < m_Grid->GetNumberOfPoints(); ++id_node) {
+    if (!m_BoundaryLayerNode[id_node]) {
+      continue;
+    }
+    vec3_t x0;
+    m_Grid->GetPoint(id_node, x0.data());
+    vec3_t v = m_BoundaryLayerVectors[id_node];
+    if (v.abs() < 1e-12) {
+      continue;
+    }
+    v.normalise();
+    double h_req = m_Height[id_node];
+    if (h_req <= 0) {
+      continue;
+    }
+    double L_min = EG_LARGE_REAL;
+    for (int i = 0; i < m_Part.n2nGSize(id_node); ++i) {
+      vec3_t x_neigh;
+      m_Grid->GetPoint(m_Part.n2nGG(id_node, i), x_neigh.data());
+      L_min = min(L_min, (x_neigh - x0).abs());
+    }
+    double step = min(0.25*L_min, 0.1*h_req);
+    if (step <= 0) {
+      continue;
+    }
+    double s_max  = h_req/alpha;   // beyond this length a cap would not bite
+    vec3_t p_prev = x0;
+    double d_prev = 0;
+    bool   capped = false;
+    double s_free = s_max;
+    int    reason = 0;
+    double nv_jump = 0, d_jump = 0, dp_jump = 0;
+    for (double s = step; s <= s_max + step; s += step) {
+      vec3_t x = x0 + s*v;
+      vec3_t p = cad.snap(x);
+      vec3_t n = cad.getLastNormal();
+      double d = (x - p).abs();
+      bool jump = ((p - p_prev).abs() > 3*step + 0.5*d) || (d < d_prev - 0.1*step);
+      if (jump) {
+        //
+        // The wall met there points out of the fluid; it faces the column if that direction is along v.
+        // Right at the medial surface the nearest point is ambiguous (on the axis of a tube every
+        // azimuth is equidistant), so the normal is taken a few steps further on, where the nearest
+        // point has settled on the wall the column is actually running into.
+        //
+        double nv = n*v;
+        for (int k = 1; k <= 3; ++k) {
+          vec3_t x_ahead = x0 + (s + k*step)*v;
+          cad.snap(x_ahead);
+          nv = max(nv, cad.getLastNormal()*v);
+        }
+        nv_jump = nv;
+        d_jump  = d;
+        dp_jump = (p - p_prev).abs();
+        if (nv > cos_meet) {
+          s_free = s - 0.5*step;
+          capped = true;
+          reason = 1;
+        } else {
+          ++num_oblique;
+          reason = 2;
+        }
+        break;
+      }
+      p_prev = p;
+      d_prev = d;
+    }
+    if (debug.device()) {
+      debug << id_node << "," << x0[0] << "," << x0[1] << "," << x0[2] << "," << step << "," << s_free << "," << reason
+            << "," << nv_jump << "," << d_jump << "," << dp_jump << "\n";
+    }
+    if (capped) {
+      double h_max = alpha*s_free;
+      if (h_max < m_Height[id_node]) {
+        h_cut_max = max(h_cut_max, m_Height[id_node] - h_max);
+        m_Height[id_node] = h_max;
+        ++num_capped;
+      }
+    }
+  }
+  cout << "medial distance: " << num_capped << " columns capped (largest cut " << h_cut_max << "), "
+       << num_oblique << " columns meet another wall obliquely and keep their height" << endl;
+}
+
 void BoundaryLayerOperation::laplacianIntersectSmoother(const QVector<bool>& on_boundary)
 {
   int n_loops = 1;
@@ -1684,7 +2297,7 @@ void BoundaryLayerOperation::laplacianIntersectSmoother(const QVector<bool>& on_
   }
 }
 
-bool BoundaryLayerOperation::swapRequired(stencil_t stencil, CadInterface *cad, double threshold_angle)
+bool BoundaryLayerOperation::swapRequired(const stencil_t &stencil, CadInterface *cad, double threshold_angle)
 {
 
   QVector<vec3_t> x(4);

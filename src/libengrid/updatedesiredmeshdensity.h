@@ -66,6 +66,37 @@ protected: // methods
   double computeSearchDistance(vtkIdType id_face);
   void   computeExistingLengths();
 
+  /**
+   * @brief the radii of curvature for the "nodes per quarter circle" rule, one per node of the partition
+   *
+   * The input facets give a first value through the CAD interface (CadInterface::computeFacetCurvature, exact on
+   * the facets but one linear ramp per facet). On the evolving mesh the value is measured again (Oliver 2026-11-11):
+   * a simple node fits the normals of the faces within rho = max(3 h, 2 w) of it (h its mean edge length, w the
+   * width of the coplanar input facet it lies on) as a linear field in its tangent plane and takes 1 / (largest eigenvalue of
+   * that shape operator); the stencil never crosses a feature node. A node on a feature line (feature or boundary
+   * edge type) fits the directions of the line's segments within rho, and within a turn of the threshold angle,
+   * against their arc length instead, so a rim circle is resolved by the rule and a straight crease is not held
+   * finer than its surroundings. A corner keeps the
+   * facet value. Measured 2026-11-11 (curvature_evolving.py): the fit is within 2 % per node on cylinders of 32 and
+   * 128 segments, a frustum and a sphere, without smooth projection of the nodes; the floor of two facet widths is
+   * what keeps a mesh three times finer than its facets from refining itself (E(2) 0.87 on the 16-gon) and holds the
+   * band at a few percent on a stage whose mesh is four times finer than its 32 facets. Where the
+   * stencil cannot be had -- fewer than six faces, a line of fewer than three segments, the facet floor beyond the
+   * face budget -- the facet value stands.
+   */
+  void   computeCurvatureRadii(const QVector<double> &R_facet, const QVector<double> &W, QVector<double> &R);
+
+  /**
+   * @brief the values the input facets carry, one per node of the partition, through the CAD interfaces
+   * @param R_facet  the radius of curvature of the facets (CadInterface::computeFacetCurvature), smallest over the node's cells
+   * @param W        the width of the coplanar input facet, largest over the node's cells (the stencil floor of computeCurvatureRadii)
+   */
+  void   collectFacetValues(QVector<double> &R_facet, QVector<double> &W);
+  double radiusFromFaceNormals(vtkIdType id_node, double rho, const QVector<vec3_t> &face_normal, const QVector<vec3_t> &face_centre,
+                               const QVector<double> &face_area, const QVector<bool> &face_in_stencil, const QVector<bool> &feature_node,
+                               QVector<int> &node_stamp, QVector<int> &face_stamp, int stamp);
+  double radiusAlongFeatureLine(vtkIdType id_node, double rho, double h);
+
 
 public: //methods
 

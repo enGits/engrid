@@ -33,59 +33,8 @@ TriangularCadInterface::TriangularCadInterface()
 
 void TriangularCadInterface::computeSurfaceCurvature()
 {
-  m_Radius.fill(1e99, m_BGrid->GetNumberOfPoints());
-  for (vtkIdType id_node = 0; id_node < m_BGrid->GetNumberOfPoints(); ++id_node) {
-    vec3_t x1;
-    m_BGrid->GetPoint(id_node, x1.data());
-    for (int i = 0; i < m_BPart.n2nGSize(id_node); ++i) {
-      vtkIdType id_neigh = m_BPart.n2nGG(id_node, i);
-      double scal_prod = max(-1.0, min(1.0, m_NodeNormals[id_node]*m_NodeNormals[id_neigh]));
-      double alpha = max(1e-3, acos(scal_prod));
-      if (alpha > 1e-3) {
-        vec3_t x2;
-        m_BGrid->GetPoint(id_neigh, x2.data());
-        double a = (x1 - x2).abs();
-        m_Radius[id_node] = min(m_Radius[id_node], a/alpha);
-      }
-    }
-  }
-
-  // compute weighted (distance) average of radii
-  QVector<double> R_new(m_BGrid->GetNumberOfPoints(), 1e99);
-  for (vtkIdType id_node = 0; id_node < m_BGrid->GetNumberOfPoints(); ++id_node) {
-    vec3_t x1;
-    m_BGrid->GetPoint(id_node, x1.data());
-    int N = m_BPart.n2nGSize(id_node);
-    QVector<double> L(N);
-    QVector<double> R(N, -1);
-    double Lmax = 0;
-    bool average = false;
-    for (int i = 0; i < N; ++i) {
-      vtkIdType id_neigh = m_BPart.n2nGG(id_node, i);
-      vec3_t x2;
-      m_BGrid->GetPoint(id_neigh, x2.data());
-      L[i] = (x2 - x1).abs();
-      if (m_Radius[id_neigh] < 1e90 && L[i] > 0) {
-        R[i] = m_Radius[id_neigh];
-        Lmax = max(Lmax, L[i]);
-        average = true;
-      }
-    }
-    if (average) {
-      R_new[id_node] = 0;
-      double total_weight = 0;
-      for (int i = 0; i < N; ++i) {
-        if (R[i] > 0) {
-          R_new[id_node] += Lmax/L[i] * R[i];
-          total_weight += Lmax/L[i];
-          //R_new[id_node] += R[i];
-          //total_weight += 1.0;
-        }
-      }
-      R_new[id_node] /= total_weight;
-    }
-  }
-  m_Radius = R_new;
+  double feature_angle = GeometryTools::deg2rad(GuiMainWindow::pointer()->featureAngle());   // the case's angle
+  computeFacetCurvature(m_BGrid, m_BPart, feature_angle, m_CornerRadius, m_FacetWidth);
 }
 
 void TriangularCadInterface::updateBackgroundGridInfo()
@@ -258,15 +207,9 @@ vec3_t TriangularCadInterface::snap(vec3_t x, bool correct_curvature)
     m_Failed = true;
   } else {
     vec2_t r = T.global3DToLocal2D(x_proj);
-    double Ra   = m_Radius[T.idA()];
-    double Rb   = m_Radius[T.idB()];
-    double Rc   = m_Radius[T.idC()];
-    double R    = min(Ra, min(Rb, Rc));
-    double Rmax = max(Ra, max(Rb, Rc));
-    if (Rmax < 1e90) {
-       R = Ra + r[0]*(Rb - Ra) + r[1]*(Rc - Ra);
-    }
-    m_LastRadius = R;
+    double w[3] = { 1 - r[0] - r[1], r[0], r[1] };
+    m_LastRadius = interpolateRadius(&m_CornerRadius[3*proj_triangle], w);
+    m_LastFacetWidth = m_FacetWidth[proj_triangle];
     m_LastNormal = T.g3();
     if (correct_curvature) {
       vec3_t x_corr = correctCurvature(proj_triangle, x_proj);
@@ -366,15 +309,9 @@ vec3_t TriangularCadInterface::snapNode(vtkIdType id_node, vec3_t x, bool correc
     m_Failed = true;
   } else {
     vec2_t r = T.global3DToLocal2D(x_proj);
-    double Ra   = m_Radius[T.idA()];
-    double Rb   = m_Radius[T.idB()];
-    double Rc   = m_Radius[T.idC()];
-    double R    = min(Ra, min(Rb, Rc));
-    double Rmax = max(Ra, max(Rb, Rc));
-    if (Rmax < 1e90) {
-       R = Ra + r[0]*(Rb - Ra) + r[1]*(Rc - Ra);
-    }
-    m_LastRadius = R;
+    double w[3] = { 1 - r[0] - r[1], r[0], r[1] };
+    m_LastRadius = interpolateRadius(&m_CornerRadius[3*proj_triangle], w);
+    m_LastFacetWidth = m_FacetWidth[proj_triangle];
     m_LastNormal = T.g3();
     if (correct_curvature) {
       vec3_t x_corr = correctCurvature(proj_triangle, x_proj);

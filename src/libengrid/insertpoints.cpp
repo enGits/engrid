@@ -19,6 +19,7 @@
 // +                                                                      +
 // ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 #include "insertpoints.h"
+#include "featuretree.h"
 
 #include "engrid.h"
 #include "guimainwindow.h"
@@ -29,7 +30,6 @@
 
 InsertPoints::InsertPoints() : SurfaceOperation()
 {
-  setQuickSave(true);
   getSet("surface meshing", "point insertion threshold", 1, m_Threshold);
 }
 
@@ -60,7 +60,7 @@ int InsertPoints::insertPoints()
   QVector <stencil_t> stencil_vector(cells.size());
 
   // find potential edges for splitting
-  QList<edge_t> edges;
+  QVector<edge_t> edges;
   for (int i = 0; i < cells.size(); ++i) {
     vtkIdType id_cell = cells[i];
 
@@ -109,10 +109,10 @@ int InsertPoints::insertPoints()
     }
   }
 
-  qSort(edges);
+  std::sort(edges.begin(), edges.end());
 
   //counter
-  foreach (edge_t E, edges) {
+  foreach (const edge_t &E, edges) {
     int i_cells1 = _cells[E.S.id_cell[0]];
     bool all_unmarked = true;
     for (int i = 0; i < E.S.id_cell.size(); i++) {
@@ -162,10 +162,15 @@ int InsertPoints::insertPoints()
       EG_VTKDCN(vtkCharArray_t, node_type, grid_tmp, "node_type");
       node_type->SetValue(id_new_node, getNewNodeType(S) );
 
+      // ... and the entity of the edge it is inserted on. This deliberately does not follow
+      // getNewNodeType's rule (simple as soon as one parent is simple), which is what
+      // dissolves a feature line node by node under refinement.
+      FeatureTree::setNodeEntity(grid_tmp, id_new_node, getNewNodeEntity(S));
+
       // insert new cells
       //four new triangles
       int N = S.id_cell.size();
-      QVector< QVector<vtkIdType> > pts_triangle(2*N,QVector<vtkIdType>(3));
+      EgSmallVector<vtkIdType, 48> pts_triangle(6*N);   // 2*N triangles of three nodes: triangle k at 3*k
 
       for(int i_triangle = 0; i_triangle < N; i_triangle++) {
         EG_GET_CELL(S.id_cell[i_triangle], grid_tmp);
@@ -181,26 +186,25 @@ int InsertPoints::insertPoints()
           }
         }
         if (direct) {
-          pts_triangle[i_triangle][0] = S.p1;
-          pts_triangle[i_triangle][1] = id_new_node;
-          pts_triangle[i_triangle][2] = S.id_node[i_triangle];
+          pts_triangle[3*(i_triangle) + 0] = S.p1;
+          pts_triangle[3*(i_triangle) + 1] = id_new_node;
+          pts_triangle[3*(i_triangle) + 2] = S.id_node[i_triangle];
 
-          pts_triangle[i_triangle+N][0] = id_new_node;
-          pts_triangle[i_triangle+N][1] = S.p2;
-          pts_triangle[i_triangle+N][2] = S.id_node[i_triangle];
+          pts_triangle[3*(i_triangle+N) + 0] = id_new_node;
+          pts_triangle[3*(i_triangle+N) + 1] = S.p2;
+          pts_triangle[3*(i_triangle+N) + 2] = S.id_node[i_triangle];
         } else {
-          pts_triangle[i_triangle][0] = S.p2;
-          pts_triangle[i_triangle][1] = id_new_node;
-          pts_triangle[i_triangle][2] = S.id_node[i_triangle];
+          pts_triangle[3*(i_triangle) + 0] = S.p2;
+          pts_triangle[3*(i_triangle) + 1] = id_new_node;
+          pts_triangle[3*(i_triangle) + 2] = S.id_node[i_triangle];
 
-          pts_triangle[i_triangle+N][0] = id_new_node;
-          pts_triangle[i_triangle+N][1] = S.p1;
-          pts_triangle[i_triangle+N][2] = S.id_node[i_triangle];
+          pts_triangle[3*(i_triangle+N) + 0] = id_new_node;
+          pts_triangle[3*(i_triangle+N) + 1] = S.p1;
+          pts_triangle[3*(i_triangle+N) + 2] = S.id_node[i_triangle];
         }
 
-        grid_tmp->ReplaceCell(S.id_cell[i_triangle] , 3, pts_triangle[i_triangle].data());
-        auto new_pts = idListFromVector(pts_triangle[i_triangle+N]);
-        vtkIdType newCellId = grid_tmp->InsertNextCell(VTK_TRIANGLE, new_pts);
+        grid_tmp->ReplaceCell(S.id_cell[i_triangle], 3, &pts_triangle[3*i_triangle]);
+        vtkIdType newCellId = grid_tmp->InsertNextCell(VTK_TRIANGLE, 3, &pts_triangle[3*(i_triangle + N)]);
         //vtkIdType newCellId = grid_tmp->InsertNextCell(VTK_TRIANGLE,3,pts_triangle[i_triangle+N].data());
         copyCellData(grid_tmp,S.id_cell[i_triangle],grid_tmp,newCellId);
       }
@@ -216,7 +220,7 @@ int InsertPoints::insertPoints()
   return(0);
 }
 
-char InsertPoints::getNewNodeType(stencil_t S)
+char InsertPoints::getNewNodeType(const stencil_t &S)
 {
   vtkIdType id_node1 = S.p1;
   vtkIdType id_node2 = S.p2;
@@ -227,45 +231,104 @@ char InsertPoints::getNewNodeType(stencil_t S)
   char type2 = node_type->GetValue(id_node2);
   if (type1 == EG_SIMPLE_VERTEX || type2 == EG_SIMPLE_VERTEX) {
     return EG_SIMPLE_VERTEX;
-  } else {
-    QVector <vtkIdType> PSP1 = getPotentialSnapPoints(id_node1);
-    QVector <vtkIdType> PSP2 = getPotentialSnapPoints(id_node2);
-    bool complex = false;
-    if (PSP1.contains(id_node2) || PSP2.contains(id_node1)) {
-      complex = true;
-    } else if (type1 >= EG_BOUNDARY_EDGE_VERTEX && type2 >= EG_BOUNDARY_EDGE_VERTEX) {
-      if (!PSP1.contains(id_node2) && !PSP2.contains(id_node1) && S.id_cell.size() == 2) {
-        int bc1 = cell_code->GetValue(S.id_cell[0]);
-        int bc2 = cell_code->GetValue(S.id_cell[1]);
-        if (bc1 != bc2) {
-          return EG_BOUNDARY_EDGE_VERTEX;
-        }
-        vec3_t n1 = cellNormal(m_Grid, S.id_cell[0]);
-        vec3_t n2 = cellNormal(m_Grid, S.id_cell[1]);
-        if (GeometryTools::angle(n1, n2) > m_FeatureAngle) {
-          return EG_FEATURE_EDGE_VERTEX;
-        }
-      }
+  }
+  //
+  // With a feature tree the type of the new node is the type of the EDGE it is inserted on, by the tree's own
+  // definition (the same one getEdgeType uses for the node types): a boundary-code seam, a line of the tree, or
+  // nothing. Measured 2026-11-10 (the first stage of a launcher, 90 deg crease between wall and base plate): the old rule
+  // below typed a node inserted between two feature-edge nodes SIMPLE whenever the parents' snap-point lists were
+  // stale (two insertions on neighbouring crease edges in one pass) -- EG_FEATURE_EDGE_VERTEX (1) never reached the
+  // tree branch, which asked for >= EG_BOUNDARY_EDGE_VERTEX (2); 6 of 120 crease nodes were simple after 9
+  // iterations, two of them were smoothed 4 cm off the crease and the ring lost a node (two triangles cut the
+  // corner by 13 mm). And a node inserted on a CHORD between two rim nodes of a flat disc (both on the same line
+  // entity) was typed FEATURE_EDGE: 13 interior nodes of a nozzle exit disc, pulled onto the rim by the smoother,
+  // 11 slivers below 5 deg that no later pass could touch.
+  //
+  if (GuiMainWindow::pointer()->getFeatureTree() && S.id_cell.size() == 2) {
+    if (cell_code->GetValue(S.id_cell[0]) != cell_code->GetValue(S.id_cell[1])) {
+      return EG_BOUNDARY_EDGE_VERTEX;
     }
-    if (complex) {
-      if (S.id_cell.size() < 1) {
+    if (edgeAlongFeatureLine(id_node1, id_node2)) {
+      return EG_FEATURE_EDGE_VERTEX;
+    }
+    return EG_SIMPLE_VERTEX;
+  }
+  // without a tree: the potential snap points and the dihedral of the working mesh, as before
+  QVector <vtkIdType> PSP1 = getPotentialSnapPoints(id_node1);
+  QVector <vtkIdType> PSP2 = getPotentialSnapPoints(id_node2);
+  bool complex = false;
+  if (PSP1.contains(id_node2) || PSP2.contains(id_node1)) {
+    complex = true;
+  } else if (type1 >= EG_BOUNDARY_EDGE_VERTEX && type2 >= EG_BOUNDARY_EDGE_VERTEX) {
+    if (!PSP1.contains(id_node2) && !PSP2.contains(id_node1) && S.id_cell.size() == 2) {
+      int bc1 = cell_code->GetValue(S.id_cell[0]);
+      int bc2 = cell_code->GetValue(S.id_cell[1]);
+      if (bc1 != bc2) {
         return EG_BOUNDARY_EDGE_VERTEX;
-      } else if (S.id_cell.size() == 1) {
-        EG_ERR_RETURN("Invalid surface mesh. Check this with 'Tools -> Check surface integrity'.");
-      } else {
-        if (cell_code->GetValue(S.id_cell[0]) != cell_code->GetValue(S.id_cell[1])) {
-          return EG_BOUNDARY_EDGE_VERTEX;
-        } else {
-          if (isFeatureNode(id_node1) || isFeatureNode(id_node2)) {
-            return EG_FEATURE_EDGE_VERTEX;
-          } else {
-            return EG_SIMPLE_VERTEX;
-          }
-        }
       }
-    } else {
-      return EG_SIMPLE_VERTEX;
+      vec3_t n1 = cellNormal(m_Grid, S.id_cell[0]);
+      vec3_t n2 = cellNormal(m_Grid, S.id_cell[1]);
+      if (GeometryTools::angle(n1, n2) > m_FeatureAngle) {
+        return EG_FEATURE_EDGE_VERTEX;
+      }
     }
   }
+  if (complex) {
+    if (S.id_cell.size() < 1) {
+      return EG_BOUNDARY_EDGE_VERTEX;
+    } else if (S.id_cell.size() == 1) {
+      EG_ERR_RETURN("Invalid surface mesh. Check this with 'Tools -> Check surface integrity'.");
+    } else {
+      if (cell_code->GetValue(S.id_cell[0]) != cell_code->GetValue(S.id_cell[1])) {
+        return EG_BOUNDARY_EDGE_VERTEX;
+      } else {
+        if (isFeatureNode(id_node1) || isFeatureNode(id_node2)) {
+          return EG_FEATURE_EDGE_VERTEX;
+        } else {
+          return EG_SIMPLE_VERTEX;
+        }
+      }
+    }
+  }
+  return EG_SIMPLE_VERTEX;
 }
 
+int InsertPoints::getNewNodeEntity(const stencil_t &S)
+{
+  FeatureTree *ftree = GuiMainWindow::pointer()->getFeatureTree();
+  if (!ftree) {
+    return 0;
+  }
+  int e1 = FeatureTree::nodeEntity(m_Grid, S.p1);
+  int e2 = FeatureTree::nodeEntity(m_Grid, S.p2);
+  FeatureTree::EntityType t1 = ftree->entityType(e1);
+  FeatureTree::EntityType t2 = ftree->entityType(e2);
+  if (t1 == FeatureTree::LineEntity && e1 == e2) {
+    // both ends on the same line: the edge runs along it -- unless it is a chord that skips a node of the line
+    // (measured 2026-11-10: the fan edges of a nozzle exit disc, both ends on the rim, handed 2 interior nodes the
+    // rim line; edgeAlongLine knows the parameters along the line)
+    return edgeAlongFeatureLine(S.p1, S.p2) ? e1 : 0;
+  }
+  if (t1 == FeatureTree::LineEntity && ftree->isEndVertexOf(e2, e1)) {
+    return e1;                    // the edge runs from a corner along e1 ...
+  }
+  if (t2 == FeatureTree::LineEntity && ftree->isEndVertexOf(e1, e2)) {
+    return e2;                    // ... and the same the other way round
+  }
+  if (t1 == FeatureTree::VertexEntity && t2 == FeatureTree::VertexEntity) {
+    //
+    // Both ends are corners, so neither parent carries a line and there is nothing to
+    // inherit. This is where the rear fin leading edge lost its entity: it is a single
+    // background edge between two corners, so no node ever carried it and every node
+    // refinement put on it fell through to the boundary code pair snap, which cannot tell
+    // that edge from the trailing one. The tree names the line instead.
+    //
+    return ftree->directLineBetweenVertices(e1, e2);
+  }
+  //
+  // Note the old "e1 == e2" shortcut is gone. It also fired for two parents on the SAME
+  // corner vertex and handed the new node that vertex, which snapToEntity then pulls onto
+  // the corner, collapsing the edge; and it propagated a stale id from an older tree.
+  //
+  return 0;                       // a chord: it crosses no single entity
+}

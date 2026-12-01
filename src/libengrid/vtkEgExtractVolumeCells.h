@@ -25,6 +25,8 @@ class vtkEgExtractVolumeCells;
 
 #include "vtkEgGridFilter.h"
 
+#include <vector>
+
 class vtkEgExtractVolumeCells : public vtkEgGridFilter
 {
   
@@ -39,8 +41,16 @@ protected: // attributes
   vec3_t  m_X;
   vec3_t  m_N;
 
+  // the clip test cached per cell: the smallest projection of the cell's points onto the normal, valid for the
+  // grid state (MTime, cell count) and the normal it was computed for; a tick of the clip slider is then one
+  // comparison per cell instead of a point gather
+  std::vector<double> m_ProjMin;
+  vtkMTimeType        m_ProjMTime;
+  vtkIdType           m_ProjNumCells;
+  vec3_t              m_ProjN;
+
 public: // methods
-  
+
   static vtkEgExtractVolumeCells* New();
   void SetX(vec3_t x);
   void Setx(double x);

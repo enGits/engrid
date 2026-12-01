@@ -6,12 +6,12 @@
    <rect>
     <x>0</x>
     <y>0</y>
-    <width>1063</width>
-    <height>878</height>
+    <width>750</width>
+    <height>850</height>
    </rect>
   </property>
   <property name="windowTitle">
-   <string>Create surface mesh</string>
+   <string>Mesh Properties</string>
   </property>
   <property name="windowIcon">
    <iconset resource="engrid.qrc">
@@ -59,6 +59,84 @@
         </spacer>
        </item>
        <item row="6" column="0">
+        <widget class="QLabel" name="label_featureAngle">
+         <property name="toolTip">
+          <string>The dihedral angle above which an edge of the geometry is a feature: one angle for the feature tree, the mesher and the prism layer. A setting of the case.</string>
+         </property>
+         <property name="text">
+          <string>feature angle [deg]</string>
+         </property>
+        </widget>
+       </item>
+       <item row="6" column="1">
+        <widget class="QLineEdit" name="lineEditFeatureAngle">
+         <property name="toolTip">
+          <string>The dihedral angle above which an edge of the geometry is a feature: one angle for the feature tree, the mesher and the prism layer. A setting of the case.</string>
+         </property>
+         <property name="text">
+          <string>20</string>
+         </property>
+        </widget>
+       </item>
+       <item row="7" column="0">
+        <widget class="QLabel" name="m_LabelSwapSurfaceTolerance">
+         <property name="toolTip">
+          <string>Edge swapping: if the midpoint of an edge (or of the other diagonal of its two triangles) is further from the geometry than this fraction of its length, the diagonal closer to the geometry is taken instead of the Delaunay one. 0 switches the criterion off.</string>
+         </property>
+         <property name="text">
+          <string>edge swapping: surface tolerance (edge lengths)</string>
+         </property>
+        </widget>
+       </item>
+       <item row="7" column="1">
+        <widget class="QDoubleSpinBox" name="m_DoubleSpinBoxSwapSurfaceTolerance">
+         <property name="toolTip">
+          <string>Edge swapping: if the midpoint of an edge (or of the other diagonal of its two triangles) is further from the geometry than this fraction of its length, the diagonal closer to the geometry is taken instead of the Delaunay one. 0 switches the criterion off.</string>
+         </property>
+         <property name="decimals">
+          <number>3</number>
+         </property>
+         <property name="maximum">
+          <double>1.000000000000000</double>
+         </property>
+         <property name="singleStep">
+          <double>0.010000000000000</double>
+         </property>
+         <property name="value">
+          <double>0.050000000000000</double>
+         </property>
+        </widget>
+       </item>
+       <item row="8" column="0">
+        <widget class="QLabel" name="m_LabelSwapSurfaceHysteresis">
+         <property name="toolTip">
+          <string>Edge swapping: a diagonal only wins on the surface criterion if it is this many times closer to the geometry than the other one. Keeps two nearly equal diagonals from being swapped back and forth.</string>
+         </property>
+         <property name="text">
+          <string>edge swapping: surface hysteresis factor</string>
+         </property>
+        </widget>
+       </item>
+       <item row="8" column="1">
+        <widget class="QDoubleSpinBox" name="m_DoubleSpinBoxSwapSurfaceHysteresis">
+         <property name="toolTip">
+          <string>Edge swapping: a diagonal only wins on the surface criterion if it is this many times closer to the geometry than the other one. Keeps two nearly equal diagonals from being swapped back and forth.</string>
+         </property>
+         <property name="minimum">
+          <double>1.000000000000000</double>
+         </property>
+         <property name="maximum">
+          <double>10.000000000000000</double>
+         </property>
+         <property name="singleStep">
+          <double>0.100000000000000</double>
+         </property>
+         <property name="value">
+          <double>1.500000000000000</double>
+         </property>
+        </widget>
+       </item>
+       <item row="9" column="0">
         <spacer name="verticalSpacer_2">
          <property name="orientation">
           <enum>Qt::Vertical</enum>
@@ -175,6 +253,11 @@
              <family>Liberation Mono</family>
             </font>
            </property>
+           <property name="toolTip">
+            <string>one rule per line, ended by a semicolon:
+    [&lt;FEATURE&gt;] NAME [&lt;AND&gt; NAME ...] [&lt;NOT&gt; NAME ...] [&lt;OR&gt; ...] = LENGTH;
+a node matches a rule when it touches every patch named in one of its &lt;OR&gt; parts and none of the patches after a &lt;NOT&gt;; &lt;FEATURE&gt; in front of a rule restricts all its parts to the nodes on feature edges and corners (&lt;FEATURE&gt; alone: every feature edge); the smallest length of all matching rules wins</string>
+           </property>
           </widget>
          </item>
          <item row="1" column="0">
@@ -243,8 +326,8 @@
       <layout class="QVBoxLayout" name="verticalLayout_3">
        <item>
         <layout class="QGridLayout" name="gridLayout">
-         <item row="0" column="0" rowspan="7">
-          <widget class="QListWidget" name="listWidgetSources"/>
+         <item row="0" column="0" rowspan="8">
+          <widget class="QListWidget" name="listWidgetSources" />
          </item>
          <item row="0" column="1">
           <widget class="QPushButton" name="pushButtonAddSphere">
@@ -253,7 +336,17 @@
            </property>
           </widget>
          </item>
-         <item row="6" column="1">
+         <item row="4" column="1">
+          <widget class="QPushButton" name="pushButtonAddGeometry">
+           <property name="text">
+            <string>add geometry</string>
+           </property>
+           <property name="toolTip">
+            <string>an edge length inside a closed surface read from a file (STL, PLY, OBJ, VTP, VTK)</string>
+           </property>
+          </widget>
+         </item>
+         <item row="7" column="1">
           <spacer name="verticalSpacer">
            <property name="orientation">
             <enum>Qt::Vertical</enum>
@@ -266,14 +359,14 @@
            </property>
           </spacer>
          </item>
-         <item row="4" column="1">
+         <item row="5" column="1">
           <widget class="QPushButton" name="pushButtonEditSource">
            <property name="text">
             <string>edit</string>
            </property>
           </widget>
          </item>
-         <item row="5" column="1">
+         <item row="6" column="1">
           <widget class="QPushButton" name="pushButtonDeleteSource">
            <property name="enabled">
             <bool>true</bool>
@@ -313,38 +406,36 @@
        <bool>true</bool>
       </property>
       <attribute name="title">
-       <string>prismatic layers</string>
+       <string>boundary layer</string>
       </attribute>
-      <layout class="QVBoxLayout" name="verticalLayout_4">
+      <layout class="QHBoxLayout" name="horizontalLayoutLayerTab" stretch="2,4,3">
        <item>
-        <layout class="QGridLayout" name="gridLayout_3">
-         <item row="1" column="1">
-          <widget class="QTextEdit" name="m_TextEditPrismaticLayers">
-           <property name="enabled">
-            <bool>true</bool>
+        <layout class="QVBoxLayout" name="verticalLayoutWallPatches">
+         <item>
+          <widget class="QLabel" name="labelWallPatches">
+           <property name="text">
+            <string>wall patches</string>
            </property>
-           <property name="font">
-            <font>
-             <family>Liberation Mono</family>
-            </font>
+           <property name="toolTip">
+            <string>the patches the prismatic layer grows from; together with the other patches they must close the volume</string>
            </property>
           </widget>
          </item>
-         <item row="1" column="0">
+         <item>
           <widget class="QListWidget" name="m_ListWidgetPrismaticLayers">
            <property name="enabled">
             <bool>true</bool>
            </property>
            <property name="sizePolicy">
-            <sizepolicy hsizetype="Minimum" vsizetype="Expanding">
+            <sizepolicy hsizetype="Expanding" vsizetype="Expanding">
              <horstretch>0</horstretch>
              <verstretch>0</verstretch>
             </sizepolicy>
            </property>
           </widget>
          </item>
-         <item row="2" column="0">
-          <layout class="QHBoxLayout" name="horizontalLayout_7">
+         <item>
+          <layout class="QHBoxLayout" name="horizontalLayoutWallButtons">
            <item>
             <widget class="QPushButton" name="pushButton_SelectAll_BC_2">
              <property name="enabled">
@@ -362,502 +453,471 @@
              </property>
             </widget>
            </item>
+           <item>
+            <spacer name="horizontalSpacerWallButtons">
+             <property name="orientation">
+              <enum>Qt::Horizontal</enum>
+             </property>
+             <property name="sizeHint" stdset="0">
+              <size>
+               <width>40</width>
+               <height>20</height>
+              </size>
+             </property>
+            </spacer>
+           </item>
           </layout>
          </item>
-         <item row="2" column="1">
-          <spacer name="horizontalSpacer_2">
-           <property name="orientation">
-            <enum>Qt::Horizontal</enum>
-           </property>
-           <property name="sizeHint" stdset="0">
-            <size>
-             <width>40</width>
-             <height>20</height>
-            </size>
-           </property>
-          </spacer>
-         </item>
-         <item row="0" column="0">
-          <widget class="QLabel" name="label_7">
+        </layout>
+       </item>
+       <item>
+        <layout class="QVBoxLayout" name="verticalLayoutParameters">
+         <item>
+          <widget class="QLabel" name="labelParameters">
            <property name="text">
-            <string>surface for prismatic layer</string>
+            <string>parameters</string>
            </property>
           </widget>
          </item>
-         <item row="0" column="1">
-          <widget class="QLabel" name="label_8">
+         <item>
+          <widget class="QCheckBox" name="checkBoxStopAfterLayer">
            <property name="text">
-            <string>rules for mesh resolution</string>
+            <string>stop after prism layer</string>
            </property>
+           <property name="toolTip">
+            <string>&quot;Create volume mesh&quot; builds the prism layer and stops: the layer stays in the grid with its top patch &quot;layer_top&quot;, to be looked at before the tetrahedral fill (saved with the case; the batch driver ignores it)</string>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <widget class="QScrollArea" name="scrollAreaLayer">
+           <property name="widgetResizable">
+            <bool>true</bool>
+           </property>
+           <property name="frameShape">
+            <enum>QFrame::StyledPanel</enum>
+           </property>
+           <property name="horizontalScrollBarPolicy">
+            <enum>Qt::ScrollBarAsNeeded</enum>
+           </property>
+           <widget class="QWidget" name="scrollAreaLayerContents">
+            <layout class="QFormLayout" name="formLayoutLayer">
+             <property name="labelAlignment">
+              <set>Qt::AlignRight|Qt::AlignTrailing|Qt::AlignVCenter</set>
+             </property>
+             <property name="fieldGrowthPolicy">
+              <enum>QFormLayout::ExpandingFieldsGrow</enum>
+             </property>
+             <item row="5" column="0">
+              <widget class="QLabel" name="labelFor_lineEditLastLayer">
+               <property name="text">
+                <string>last layer (x edge length)</string>
+               </property>
+               <property name="toolTip">
+                <string>the stack of a column ends where its cell size reaches this fraction of the desired surface edge length (a reasonably isotropic top; the transition to the tetrahedra is about 1 / this): the layer height the shell is asked for; the gap cap and the slope limiter may shorten it</string>
+               </property>
+              </widget>
+             </item>
+             <item row="5" column="1">
+              <widget class="QLineEdit" name="lineEditLastLayer">
+               <property name="toolTip">
+                <string>the stack of a column ends where its cell size reaches this fraction of the desired surface edge length (a reasonably isotropic top; the transition to the tetrahedra is about 1 / this): the layer height the shell is asked for; the gap cap and the slope limiter may shorten it</string>
+               </property>
+              </widget>
+             </item>
+             <item row="6" column="0">
+              <widget class="QLabel" name="labelFor_lineEditMaxHeight">
+               <property name="text">
+                <string>thickest (x edge length)</string>
+               </property>
+               <property name="toolTip">
+                <string>the layer height per wall node is at most this x the desired surface edge length (0 = no ceiling): the shell layer fails beyond about 1 x on ConcaveConvex and the knife (2026-10-22); where the ceiling holds, the stack ends before the last-layer fraction is reached</string>
+               </property>
+              </widget>
+             </item>
+             <item row="6" column="1">
+              <widget class="QLineEdit" name="lineEditMaxHeight">
+               <property name="toolTip">
+                <string>the layer height per wall node is at most this x the desired surface edge length (0 = no ceiling): the shell layer fails beyond about 1 x on ConcaveConvex and the knife (2026-10-22); where the ceiling holds, the stack ends before the last-layer fraction is reached</string>
+               </property>
+              </widget>
+             </item>
+             <item row="7" column="0" colspan="2">
+              <widget class="QLabel" name="labelHeader_0">
+               <property name="text">
+                <string>&lt;b&gt;Shell&lt;/b&gt;</string>
+               </property>
+              </widget>
+             </item>
+             <item row="10" column="0">
+              <widget class="QLabel" name="labelFor_lineEditVoxel">
+               <property name="text">
+                <string>voxel size</string>
+               </property>
+               <property name="toolTip">
+                <string>voxel of the shell's level set; 0 = a quarter of the smallest layer height, grown until the band stays within 1e7 voxels (about 100 MB, two minutes); layer heights below two voxels get finer level sets of their own around their nodes</string>
+               </property>
+              </widget>
+             </item>
+             <item row="10" column="1">
+              <widget class="QLineEdit" name="lineEditVoxel">
+               <property name="toolTip">
+                <string>voxel of the shell's level set; 0 = a quarter of the smallest layer height, grown until the band stays within 1e7 voxels (about 100 MB, two minutes); layer heights below two voxels get finer level sets of their own around their nodes</string>
+               </property>
+              </widget>
+             </item>
+             <item row="11" column="0">
+              <widget class="QLabel" name="labelFor_checkBoxBand">
+               <property name="text">
+                <string>bound the shell</string>
+               </property>
+               <property name="toolTip">
+                <string>keep the shell between a lower and an upper factor of the offset</string>
+               </property>
+              </widget>
+             </item>
+             <item row="11" column="1">
+              <widget class="QCheckBox" name="checkBoxBand">
+               <property name="toolTip">
+                <string>keep the shell between a lower and an upper factor of the offset</string>
+               </property>
+              </widget>
+             </item>
+             <item row="12" column="0">
+              <widget class="QLabel" name="labelFor_lineEditBandLo">
+               <property name="text">
+                <string>lower / upper factor</string>
+               </property>
+               <property name="toolTip">
+                <string>bounds of the shell as factors of the offset</string>
+               </property>
+              </widget>
+             </item>
+             <item row="12" column="1">
+              <layout class="QHBoxLayout" name="horizontalLayout_lineEditBandLo">
+               <item>
+                <widget class="QLineEdit" name="lineEditBandLo" />
+               </item>
+               <item>
+                <widget class="QLineEdit" name="lineEditBandHi" />
+               </item>
+              </layout>
+             </item>
+             <item row="13" column="0">
+              <widget class="QLabel" name="labelFor_spinBoxSmooth">
+               <property name="text">
+                <string>level-set smoothing</string>
+               </property>
+               <property name="toolTip">
+                <string>mean-curvature iterations on the level set</string>
+               </property>
+              </widget>
+             </item>
+             <item row="13" column="1">
+              <widget class="QSpinBox" name="spinBoxSmooth">
+               <property name="maximum">
+                <number>10000</number>
+               </property>
+               <property name="toolTip">
+                <string>mean-curvature iterations on the level set</string>
+               </property>
+              </widget>
+             </item>
+             <item row="14" column="0">
+              <widget class="QLabel" name="labelFor_lineEditAdaptivity">
+               <property name="text">
+                <string>adaptivity</string>
+               </property>
+               <property name="toolTip">
+                <string>adaptivity of the triangulation of the shell, 0 (uniform) to 1</string>
+               </property>
+              </widget>
+             </item>
+             <item row="14" column="1">
+              <widget class="QLineEdit" name="lineEditAdaptivity">
+               <property name="toolTip">
+                <string>adaptivity of the triangulation of the shell, 0 (uniform) to 1</string>
+               </property>
+              </widget>
+             </item>
+             <item row="15" column="0">
+              <widget class="QLabel" name="labelFor_lineEditMaxSlope">
+               <property name="text">
+                <string>largest slope</string>
+               </property>
+               <property name="toolTip">
+                <string>largest growth of a variable offset per unit surface distance</string>
+               </property>
+              </widget>
+             </item>
+             <item row="15" column="1">
+              <widget class="QLineEdit" name="lineEditMaxSlope">
+               <property name="toolTip">
+                <string>largest growth of a variable offset per unit surface distance</string>
+               </property>
+              </widget>
+             </item>
+             <item row="16" column="0">
+              <widget class="QLabel" name="labelFor_spinBoxMeshSmooth">
+               <property name="text">
+                <string>Laplacian sweeps on the shell</string>
+               </property>
+               <property name="toolTip">
+                <string>Laplacian sweeps on the triangulated shell, clamped by the exact distance</string>
+               </property>
+              </widget>
+             </item>
+             <item row="16" column="1">
+              <widget class="QSpinBox" name="spinBoxMeshSmooth">
+               <property name="maximum">
+                <number>10000</number>
+               </property>
+               <property name="toolTip">
+                <string>Laplacian sweeps on the triangulated shell, clamped by the exact distance</string>
+               </property>
+              </widget>
+             </item>
+             <item row="17" column="0">
+              <widget class="QLabel" name="labelFor_lineEditMeshRelax">
+               <property name="text">
+                <string>relaxation of those sweeps</string>
+               </property>
+               <property name="toolTip">
+                <string>relaxation of the Laplacian sweeps on the shell</string>
+               </property>
+              </widget>
+             </item>
+             <item row="17" column="1">
+              <widget class="QLineEdit" name="lineEditMeshRelax">
+               <property name="toolTip">
+                <string>relaxation of the Laplacian sweeps on the shell</string>
+               </property>
+              </widget>
+             </item>
+             <item row="18" column="0">
+              <widget class="QLabel" name="labelFor_checkBoxExactDistance">
+               <property name="text">
+                <string>exact distance</string>
+               </property>
+               <property name="toolTip">
+                <string>move vertices which are closer to the wall than requested out to the exact distance</string>
+               </property>
+              </widget>
+             </item>
+             <item row="18" column="1">
+              <widget class="QCheckBox" name="checkBoxExactDistance">
+               <property name="toolTip">
+                <string>move vertices which are closer to the wall than requested out to the exact distance</string>
+               </property>
+              </widget>
+             </item>
+             <item row="19" column="0">
+              <widget class="QLabel" name="labelFor_checkBoxShellPatch">
+               <property name="text">
+                <string>add the shell as patch</string>
+               </property>
+               <property name="toolTip">
+                <string>keep the shell as a patch of its own in the grid</string>
+               </property>
+              </widget>
+             </item>
+             <item row="19" column="1">
+              <widget class="QCheckBox" name="checkBoxShellPatch">
+               <property name="toolTip">
+                <string>keep the shell as a patch of its own in the grid</string>
+               </property>
+              </widget>
+             </item>
+             <item row="20" column="0">
+              <widget class="QLabel" name="labelFor_lineEditShellName">
+               <property name="text">
+                <string>shell patch name</string>
+               </property>
+              </widget>
+             </item>
+             <item row="20" column="1">
+              <widget class="QLineEdit" name="lineEditShellName" />
+             </item>
+             <item row="21" column="0" colspan="2">
+              <widget class="QLabel" name="labelHeader_15">
+               <property name="text">
+                <string>&lt;b&gt;Layer&lt;/b&gt;</string>
+               </property>
+              </widget>
+             </item>
+             <item row="22" column="0"><widget class="QLabel" name="labelFor_spinBoxTopSmooth"><property name="text"><string>smoothing sweeps per pass</string></property><property name="toolTip"><string>Laplacian sweeps per pass on the columns of the outer surface of the layer, every node put back onto the shell</string></property></widget></item>
+             <item row="22" column="1"><widget class="QSpinBox" name="spinBoxTopSmooth"><property name="maximum"><number>10000</number></property><property name="toolTip"><string>Laplacian sweeps per pass on the columns of the outer surface of the layer, every node put back onto the shell</string></property></widget></item>
+             <item row="23" column="0"><widget class="QLabel" name="labelFor_spinBoxTopRings"><property name="text"><string>rings of neighbours</string></property><property name="toolTip"><string>rings of neighbours around a failing node which are smoothed with it: the reach of the smoothing</string></property></widget></item>
+             <item row="23" column="1"><widget class="QSpinBox" name="spinBoxTopRings"><property name="maximum"><number>10000</number></property><property name="toolTip"><string>rings of neighbours around a failing node which are smoothed with it: the reach of the smoothing</string></property></widget></item>
+             <item row="25" column="0" colspan="2">
+              <widget class="QGroupBox" name="groupBoxExpert">
+               <property name="title"><string>expert settings (the defaults are the measured values)</string></property>
+               <property name="checkable"><bool>true</bool></property>
+               <property name="checked"><bool>false</bool></property>
+               <layout class="QVBoxLayout" name="verticalLayoutExpert">
+                <item>
+                 <widget class="QWidget" name="widgetExpert" native="true">
+                  <layout class="QFormLayout" name="formLayoutExpert">
+                   <item row="0" column="0"><widget class="QLabel" name="labelFor_spinBoxTopPasses"><property name="text"><string>passes of check and smoothing</string></property><property name="toolTip"><string>passes of check and smoothing around failing prisms; a failure which stays widens its region by a ring per pass</string></property></widget></item>
+                   <item row="0" column="1"><widget class="QSpinBox" name="spinBoxTopPasses"><property name="maximum"><number>10000</number></property><property name="toolTip"><string>passes of check and smoothing around failing prisms; a failure which stays widens its region by a ring per pass</string></property></widget></item>
+                   <item row="1" column="0"><widget class="QLabel" name="labelFor_lineEditTopPyramid"><property name="text"><string>validity cap (face pyramid / volume)</string></property><property name="toolTip"><string>a node whose Laplacian position leaves a prism with a face pyramid below this fraction of its volume (1/6 = a right prism) is placed by a search on the shell instead; 0 = the plain Laplacian</string></property></widget></item>
+                   <item row="1" column="1"><widget class="QLineEdit" name="lineEditTopPyramid"><property name="toolTip"><string>a node whose Laplacian position leaves a prism with a face pyramid below this fraction of its volume (1/6 = a right prism) is placed by a search on the shell instead; 0 = the plain Laplacian</string></property></widget></item>
+                   <item row="2" column="0"><widget class="QLabel" name="labelFor_lineEditTopMinAngle"><property name="text"><string>smallest top triangle angle [deg]</string></property><property name="toolTip"><string>below it the prism is reported as a sliver and its node smoothed</string></property></widget></item>
+                   <item row="2" column="1"><widget class="QLineEdit" name="lineEditTopMinAngle"><property name="toolTip"><string>below it the prism is reported as a sliver and its node smoothed</string></property></widget></item>
+                   <item row="3" column="0"><widget class="QLabel" name="labelFor_lineEditTopKnifeAngle"><property name="text"><string>knife plateau in the smoothing [deg]</string></property><property name="toolTip"><string>a knife neighbour's column counts in full from this angle above the node's faces, with the sine of its margin below it (15 flips the lip of ConcaveConvex)</string></property></widget></item>
+                   <item row="3" column="1"><widget class="QLineEdit" name="lineEditTopKnifeAngle"><property name="toolTip"><string>a knife neighbour's column counts in full from this angle above the node's faces, with the sine of its margin below it (15 flips the lip of ConcaveConvex)</string></property></widget></item>
+                   <item row="4" column="0"><widget class="QLabel" name="labelFor_spinBoxVectorRelax"><property name="text"><string>vector relaxations</string></property><property name="toolTip"><string>relaxations of all layer vectors</string></property></widget></item>
+                   <item row="4" column="1"><widget class="QSpinBox" name="spinBoxVectorRelax"><property name="maximum"><number>10000</number></property><property name="toolTip"><string>relaxations of all layer vectors</string></property></widget></item>
+                   <item row="5" column="0"><widget class="QLabel" name="labelFor_lineEditVectorMargin"><property name="text"><string>vector margin [deg]</string></property><property name="toolTip"><string>a node whose vector keeps less than this angle to its faces starts the relaxation from its max-min column</string></property></widget></item>
+                   <item row="5" column="1"><widget class="QLineEdit" name="lineEditVectorMargin"><property name="toolTip"><string>a node whose vector keeps less than this angle to its faces starts the relaxation from its max-min column</string></property></widget></item>
+                   <item row="6" column="0"><widget class="QLabel" name="labelFor_lineEditVectorKnifeAngle"><property name="text"><string>knife plateau in the relaxation [deg]</string></property><property name="toolTip"><string>the same plateau in the vector relaxation (the 22 degree bisectors at the lip of ConcaveConvex must count in full)</string></property></widget></item>
+                   <item row="6" column="1"><widget class="QLineEdit" name="lineEditVectorKnifeAngle"><property name="toolTip"><string>the same plateau in the vector relaxation (the 22 degree bisectors at the lip of ConcaveConvex must count in full)</string></property></widget></item>
+                   <item row="7" column="0"><widget class="QLabel" name="labelFor_lineEditSplitMargin"><property name="text"><string>split margin [deg]</string></property><property name="toolTip"><string>a node where no single column keeps this angle to all its faces is marked in the margin file (the saddle nodes)</string></property></widget></item>
+                   <item row="7" column="1"><widget class="QLineEdit" name="lineEditSplitMargin"><property name="toolTip"><string>a node where no single column keeps this angle to all its faces is marked in the margin file (the saddle nodes)</string></property></widget></item>
+                   <item row="8" column="0"><widget class="QLabel" name="labelFor_lineEditRayLimit"><property name="text"><string>ray limit (x height)</string></property><property name="toolTip"><string>a ray farther than this factor of the local height from the shell takes the nearest point of the shell</string></property></widget></item>
+                   <item row="8" column="1"><widget class="QLineEdit" name="lineEditRayLimit"><property name="toolTip"><string>a ray farther than this factor of the local height from the shell takes the nearest point of the shell</string></property></widget></item>
+                   <item row="9" column="0"><widget class="QLabel" name="labelFor_lineEditGapFraction"><property name="text"><string>cap in gaps (fraction of the way to the medial surface)</string></property><property name="toolTip"><string>0 = off; otherwise the height is at most this fraction of the way to the medial surface where the wall met faces the column, and the shell is built again with the capped heights</string></property></widget></item>
+                   <item row="9" column="1"><widget class="QLineEdit" name="lineEditGapFraction"><property name="toolTip"><string>0 = off; otherwise the height is at most this fraction of the way to the medial surface where the wall met faces the column, and the shell is built again with the capped heights</string></property></widget></item>
+                   <item row="10" column="0"><widget class="QLabel" name="labelFor_lineEditGapAngle"><property name="text"><string>cap in gaps: meeting angle [deg]</string></property><property name="toolTip"><string>the cap applies where the wall met is within this angle of facing the column (60: wedges narrower than 60 degrees and head-on gaps; a 90 degree corner is left alone)</string></property></widget></item>
+                   <item row="10" column="1"><widget class="QLineEdit" name="lineEditGapAngle"><property name="toolTip"><string>the cap applies where the wall met is within this angle of facing the column (60: wedges narrower than 60 degrees and head-on gaps; a 90 degree corner is left alone)</string></property></widget></item>
+                   <item row="11" column="0"><widget class="QLabel" name="labelFor_lineEditAreaRatio"><property name="text"><string>largest area ratio</string></property><property name="toolTip"><string>top/bottom area of a prism within [1/r, r]; out of bounds the prism's nodes are smoothed</string></property></widget></item>
+                   <item row="11" column="1"><widget class="QLineEdit" name="lineEditAreaRatio"><property name="toolTip"><string>top/bottom area of a prism within [1/r, r]; out of bounds the prism's nodes are smoothed</string></property></widget></item>
+                   <item row="12" column="0"><widget class="QLabel" name="labelFor_lineEditAngle"><property name="text"><string>largest face angle [deg]</string></property><property name="toolTip"><string>largest angle between top and bottom face (reported)</string></property></widget></item>
+                   <item row="12" column="1"><widget class="QLineEdit" name="lineEditAngle"><property name="toolTip"><string>largest angle between top and bottom face (reported)</string></property></widget></item>
+                   <item row="13" column="0"><widget class="QLabel" name="labelFor_lineEditHeightRatio"><property name="text"><string>thin prism ratio</string></property><property name="toolTip"><string>a prism whose top lies closer to the plane of its base than this fraction of its longest base edge is reported as a sliver</string></property></widget></item>
+                   <item row="13" column="1"><widget class="QLineEdit" name="lineEditHeightRatio"><property name="toolTip"><string>a prism whose top lies closer to the plane of its base than this fraction of its longest base edge is reported as a sliver</string></property></widget></item>
+                   <item row="14" column="0"><widget class="QLabel" name="labelFor_checkBoxKeep"><property name="text"><string>build even if invalid</string></property><property name="toolTip"><string>build the layer even if columns or prisms are invalid</string></property></widget></item>
+                   <item row="14" column="1"><widget class="QCheckBox" name="checkBoxKeep"><property name="toolTip"><string>build the layer even if columns or prisms are invalid</string></property></widget></item>
+                  </layout>
+                 </widget>
+                </item>
+                <item>
+                 <widget class="QPushButton" name="pushButtonExpertDefaults"><property name="text"><string>defaults</string></property><property name="toolTip"><string>the expert settings back to the measured defaults</string></property></widget>
+                </item>
+               </layout>
+              </widget>
+             </item>
+             <item row="0" column="0" colspan="2">
+              <widget class="QLabel" name="labelHeader_32">
+               <property name="text">
+                <string>&lt;b&gt;Spacing (division into layers)&lt;/b&gt;</string>
+               </property>
+              </widget>
+             </item>
+             <item row="1" column="0">
+              <widget class="QLabel" name="labelFor_lineEditY0">
+               <property name="text">
+                <string>y0 (wall cell of the dual)</string>
+               </property>
+               <property name="toolTip">
+                <string>the first cell at the wall: with dual spacing the wall cell of the dual (the first prism layer is then 2 y0), with direct spacing the first prism layer; the rules on the right set it per patch, the smallest matching value wins</string>
+               </property>
+              </widget>
+             </item>
+             <item row="1" column="1">
+              <widget class="QLineEdit" name="lineEditY0">
+               <property name="toolTip">
+                <string>the first cell at the wall: with dual spacing the wall cell of the dual (the first prism layer is then 2 y0), with direct spacing the first prism layer; the rules on the right set it per patch, the smallest matching value wins</string>
+               </property>
+              </widget>
+             </item>
+             <item row="2" column="0">
+              <widget class="QLabel" name="labelFor_lineEditS">
+               <property name="text">
+                <string>s (growth ratio)</string>
+               </property>
+               <property name="toolTip">
+                <string>growth ratio: of the dual cells from the second on (dual spacing) or of the prism layers (direct spacing); re-fitted per column to the length of the column</string>
+               </property>
+              </widget>
+             </item>
+             <item row="2" column="1">
+              <widget class="QLineEdit" name="lineEditS">
+               <property name="toolTip">
+                <string>growth ratio: of the dual cells from the second on (dual spacing) or of the prism layers (direct spacing); re-fitted per column to the length of the column</string>
+               </property>
+              </widget>
+             </item>
+             <item row="3" column="0">
+              <widget class="QLabel" name="labelFor_spinBoxN">
+               <property name="text">
+                <string>N (nodes per column; 0 = as the column takes)</string>
+               </property>
+               <property name="toolTip">
+                <string>0 = as many layers as the column takes: the recipe exact in every column, the count per column, neighbouring columns of different counts closed with pyramids and tets; N &gt;= 2 = N - 1 layers in every column with s re-fitted per column (no steps, the stretching varies)</string>
+               </property>
+              </widget>
+             </item>
+             <item row="3" column="1">
+              <widget class="QSpinBox" name="spinBoxN">
+               <property name="minimum">
+                <number>0</number>
+               </property>
+               <property name="maximum">
+                <number>10000</number>
+               </property>
+               <property name="toolTip">
+                <string>0 = as many layers as the column takes: the recipe exact in every column, the count per column, neighbouring columns of different counts closed with pyramids and tets; N &gt;= 2 = N - 1 layers in every column with s re-fitted per column (no steps, the stretching varies)</string>
+               </property>
+              </widget>
+             </item>
+             <item row="4" column="0">
+              <widget class="QLabel" name="labelFor_checkBoxDualSpacing">
+               <property name="text">
+                <string>dual spacing (y_spacing.py)</string>
+               </property>
+               <property name="toolTip">
+                <string>ticked: the dual spacing of y_spacing.py -- the dual cells y0, y0 s, y0 s^2 .., the prism layers follow by reflection and alternate (2 y0, 2 (s - 1) y0, ..); unticked: the direct spacing -- first layer y0, every next layer x s</string>
+               </property>
+              </widget>
+             </item>
+             <item row="4" column="1">
+              <widget class="QCheckBox" name="checkBoxDualSpacing">
+               <property name="toolTip">
+                <string>ticked: the dual spacing of y_spacing.py -- the dual cells y0, y0 s, y0 s^2 .., the prism layers follow by reflection and alternate (2 y0, 2 (s - 1) y0, ..); unticked: the direct spacing -- first layer y0, every next layer x s</string>
+               </property>
+              </widget>
+             </item>
+            </layout>
+           </widget>
           </widget>
          </item>
         </layout>
        </item>
        <item>
-        <layout class="QGridLayout" name="gridLayout_5">
-         <item row="1" column="0">
-          <widget class="QLabel" name="label_13">
+        <layout class="QVBoxLayout" name="verticalLayoutLayerRules">
+         <item>
+          <widget class="QLabel" name="labelLayerRules">
            <property name="text">
-            <string>stretching ratio between layers</string>
+            <string>rules per patch</string>
+           </property>
+           <property name="toolTip">
+            <string>one rule per line, ended by a semicolon:
+    NAME [&lt;AND&gt; NAME ...] [&lt;OR&gt; ...] = y0 VALUE [, s VALUE] [, n VALUE] [, last_layer VALUE] [, max_height VALUE];
+a wall node matches a rule when it touches every patch named in one of its &lt;OR&gt; parts; a number alone is y0; where rules overlap the finest value wins (the smallest y0, s, last_layer and max_height, the largest n); a setting no rule gives is the field above (n 0 = as many layers as the column takes, n &gt;= 2 = n - 1 layers in every column of the patch)</string>
            </property>
           </widget>
          </item>
-         <item row="4" column="0">
-          <widget class="QLabel" name="label_14">
-           <property name="text">
-            <string>number of height relaxation iterations</string>
-           </property>
-          </widget>
-         </item>
-         <item row="7" column="1">
-          <widget class="QDoubleSpinBox" name="m_DoubleSpinBoxBoundaryLayerUpperFaceLimit">
-           <property name="maximum">
-            <double>100.000000000000000</double>
-           </property>
-           <property name="singleStep">
-            <double>0.050000000000000</double>
-           </property>
-           <property name="value">
-            <double>2.000000000000000</double>
-           </property>
-          </widget>
-         </item>
-         <item row="11" column="4">
-          <spacer name="horizontalSpacer_5">
-           <property name="orientation">
-            <enum>Qt::Horizontal</enum>
-           </property>
-           <property name="sizeHint" stdset="0">
-            <size>
-             <width>40</width>
-             <height>20</height>
-            </size>
-           </property>
-          </spacer>
-         </item>
-         <item row="2" column="0">
-          <widget class="QLabel" name="label_15">
-           <property name="text">
-            <string>ratio between last layer and first layer</string>
-           </property>
-          </widget>
-         </item>
-         <item row="11" column="1">
-          <widget class="QCheckBox" name="m_CheckBoxBoundaryLayerNormalVectorGrouping">
-           <property name="text">
-            <string>activate</string>
-           </property>
-           <property name="checked">
-            <bool>true</bool>
-           </property>
-          </widget>
-         </item>
-         <item row="7" column="0">
-          <widget class="QLabel" name="label_17">
-           <property name="text">
-            <string>relative face size (upper limit)</string>
-           </property>
-          </widget>
-         </item>
-         <item row="1" column="1">
-          <widget class="QDoubleSpinBox" name="m_DoubleSpinBoxBoundaryLayerStretchingRatio">
-           <property name="minimum">
-            <double>1.000000000000000</double>
-           </property>
-           <property name="maximum">
-            <double>10.000000000000000</double>
-           </property>
-           <property name="singleStep">
-            <double>0.050000000000000</double>
-           </property>
-           <property name="value">
-            <double>1.500000000000000</double>
-           </property>
-          </widget>
-         </item>
-         <item row="6" column="0">
-          <widget class="QLabel" name="label_16">
-           <property name="text">
-            <string>relative face size (lower limit)</string>
-           </property>
-          </widget>
-         </item>
-         <item row="6" column="1">
-          <widget class="QDoubleSpinBox" name="m_DoubleSpinBoxBoundaryLayerLowerFaceLimit">
-           <property name="maximum">
-            <double>100.000000000000000</double>
-           </property>
-           <property name="singleStep">
-            <double>0.050000000000000</double>
-           </property>
-           <property name="value">
-            <double>0.500000000000000</double>
-           </property>
-          </widget>
-         </item>
-         <item row="10" column="0">
-          <widget class="QLabel" name="label_20">
-           <property name="text">
-            <string>gap search angle</string>
-           </property>
-          </widget>
-         </item>
-         <item row="0" column="1">
-          <widget class="QDoubleSpinBox" name="m_DoubleSpinBoxBoundaryLayerFeatureAngle">
-           <property name="maximum">
-            <double>180.000000000000000</double>
-           </property>
-           <property name="singleStep">
-            <double>2.500000000000000</double>
-           </property>
-           <property name="value">
-            <double>20.000000000000000</double>
-           </property>
-          </widget>
-         </item>
-         <item row="4" column="1">
-          <widget class="QSpinBox" name="m_SpinBoxHeightRelaxationIterations">
-           <property name="maximum">
-            <number>1000</number>
-           </property>
-           <property name="value">
-            <number>10</number>
-           </property>
-          </widget>
-         </item>
-         <item row="8" column="0">
-          <widget class="QLabel" name="label_18">
-           <property name="text">
-            <string>angle between top and bottom face</string>
-           </property>
-          </widget>
-         </item>
-         <item row="11" column="0">
-          <widget class="QLabel" name="label_21">
-           <property name="text">
-            <string>normal vector grouping</string>
-           </property>
-          </widget>
-         </item>
-         <item row="3" column="1">
-          <widget class="QSpinBox" name="m_SpinBoxNormalRelaxationIterations">
-           <property name="maximum">
-            <number>1000</number>
-           </property>
-           <property name="value">
-            <number>10</number>
-           </property>
-          </widget>
-         </item>
-         <item row="3" column="0">
-          <widget class="QLabel" name="label_12">
-           <property name="text">
-            <string>number of normal vector relaxation iterations</string>
-           </property>
-          </widget>
-         </item>
-         <item row="11" column="2">
-          <widget class="QLabel" name="label_22">
-           <property name="minimumSize">
-            <size>
-             <width>150</width>
-             <height>0</height>
-            </size>
-           </property>
-           <property name="text">
-            <string>   grouping angle</string>
-           </property>
-           <property name="alignment">
-            <set>Qt::AlignRight|Qt::AlignTrailing|Qt::AlignVCenter</set>
-           </property>
-          </widget>
-         </item>
-         <item row="11" column="3">
-          <widget class="QDoubleSpinBox" name="m_DoubleSpinBoxBoundaryLayerGroupingAngle">
-           <property name="decimals">
-            <number>1</number>
-           </property>
-           <property name="minimum">
-            <double>0.100000000000000</double>
-           </property>
-           <property name="maximum">
-            <double>10.000000000000000</double>
-           </property>
-           <property name="singleStep">
-            <double>0.100000000000000</double>
-           </property>
-           <property name="value">
-            <double>5.000000000000000</double>
-           </property>
-          </widget>
-         </item>
-         <item row="9" column="0">
-          <widget class="QLabel" name="label_19">
-           <property name="text">
-            <string>maximal layer height in gaps</string>
-           </property>
-          </widget>
-         </item>
-         <item row="10" column="1">
-          <widget class="QDoubleSpinBox" name="m_DoubleSpinBoxBoundaryLayerRadarAngle">
-           <property name="maximum">
-            <double>90.000000000000000</double>
-           </property>
-           <property name="singleStep">
-            <double>2.500000000000000</double>
-           </property>
-           <property name="value">
-            <double>45.000000000000000</double>
-           </property>
-          </widget>
-         </item>
-         <item row="0" column="0">
-          <widget class="QLabel" name="label_11">
-           <property name="text">
-            <string>feature angle</string>
-           </property>
-          </widget>
-         </item>
-         <item row="8" column="1">
-          <widget class="QDoubleSpinBox" name="m_DoubleSpinBoxBoundaryLayerFaceAngle">
-           <property name="maximum">
-            <double>180.000000000000000</double>
-           </property>
-           <property name="singleStep">
-            <double>2.500000000000000</double>
-           </property>
-           <property name="value">
-            <double>45.000000000000000</double>
-           </property>
-          </widget>
-         </item>
-         <item row="9" column="1">
-          <widget class="QDoubleSpinBox" name="m_DoubleSpinBoxBoundaryLayerGapHeight">
-           <property name="decimals">
-            <number>3</number>
-           </property>
-           <property name="maximum">
-            <double>1.000000000000000</double>
-           </property>
-           <property name="singleStep">
-            <double>0.025000000000000</double>
-           </property>
-           <property name="value">
-            <double>0.300000000000000</double>
-           </property>
-          </widget>
-         </item>
-         <item row="2" column="1">
-          <widget class="QDoubleSpinBox" name="m_DoubleSpinBoxBoundaryLayerFarfieldRatio">
-           <property name="minimum">
-            <double>1.000000000000000</double>
-           </property>
-           <property name="maximum">
-            <double>1000.000000000000000</double>
-           </property>
-           <property name="singleStep">
-            <double>0.100000000000000</double>
-           </property>
-           <property name="value">
-            <double>10.000000000000000</double>
-           </property>
-          </widget>
-         </item>
-         <item row="0" column="4" rowspan="11">
-          <widget class="QGroupBox" name="groupBox">
-           <property name="title">
-            <string>layer size calculator</string>
-           </property>
-           <layout class="QGridLayout" name="gridLayout_7">
-            <item row="1" column="1">
-             <widget class="QLineEdit" name="m_LineEditCalcH1"/>
-            </item>
-            <item row="1" column="0">
-             <widget class="QLabel" name="label_24">
-              <property name="text">
-               <string>height of last layer</string>
-              </property>
-             </widget>
-            </item>
-            <item row="2" column="0">
-             <widget class="QLabel" name="label_25">
-              <property name="text">
-               <string>number of layers</string>
-              </property>
-             </widget>
-            </item>
-            <item row="3" column="0">
-             <widget class="QLabel" name="label_26">
-              <property name="text">
-               <string>total height</string>
-              </property>
-             </widget>
-            </item>
-            <item row="3" column="1">
-             <widget class="QLineEdit" name="m_LineEditCalcTotalH"/>
-            </item>
-            <item row="0" column="1">
-             <widget class="QLineEdit" name="m_LineEditCalcH0"/>
-            </item>
-            <item row="2" column="1">
-             <widget class="QSpinBox" name="m_SpinBoxCalcNumLayers">
-              <property name="minimum">
-               <number>2</number>
-              </property>
-              <property name="maximum">
-               <number>100</number>
-              </property>
-              <property name="value">
-               <number>10</number>
-              </property>
-             </widget>
-            </item>
-            <item row="4" column="0" colspan="2">
-             <widget class="QPushButton" name="m_PushButtonCalc1">
-              <property name="text">
-               <string>compute from number of layers</string>
-              </property>
-             </widget>
-            </item>
-            <item row="0" column="0">
-             <widget class="QLabel" name="label_23">
-              <property name="text">
-               <string>height of first layer</string>
-              </property>
-             </widget>
-            </item>
-            <item row="7" column="1">
-             <spacer name="verticalSpacer_3">
-              <property name="orientation">
-               <enum>Qt::Vertical</enum>
-              </property>
-              <property name="sizeHint" stdset="0">
-               <size>
-                <width>20</width>
-                <height>40</height>
-               </size>
-              </property>
-             </spacer>
-            </item>
-            <item row="5" column="0" colspan="2">
-             <widget class="QPushButton" name="m_PushButtonCalc2">
-              <property name="text">
-               <string>compute from last layer</string>
-              </property>
-             </widget>
-            </item>
-            <item row="6" column="0" colspan="2">
-             <widget class="QPushButton" name="m_PushButtonCalc3">
-              <property name="text">
-               <string>compute from total height</string>
-              </property>
-             </widget>
-            </item>
-           </layout>
-          </widget>
-         </item>
-         <item row="5" column="0">
-          <widget class="QLabel" name="label_27">
-           <property name="text">
-            <string>shell smoothing</string>
-           </property>
-          </widget>
-         </item>
-         <item row="5" column="1" colspan="2">
-          <widget class="QSlider" name="m_PassBandSlider">
-           <property name="maximum">
-            <number>1000</number>
-           </property>
-           <property name="pageStep">
-            <number>50</number>
-           </property>
-           <property name="orientation">
-            <enum>Qt::Horizontal</enum>
-           </property>
-          </widget>
-         </item>
-         <item row="5" column="3">
-          <widget class="QLabel" name="m_LabelPassBand">
-           <property name="minimumSize">
-            <size>
-             <width>100</width>
-             <height>0</height>
-            </size>
-           </property>
-           <property name="maximumSize">
-            <size>
-             <width>100</width>
-             <height>16777215</height>
-            </size>
-           </property>
-           <property name="text">
-            <string>TextLabel</string>
-           </property>
-          </widget>
-         </item>
-         <item row="2" column="3">
-          <widget class="QSpinBox" name="m_SpinBoxBufferLayers">
-           <property name="minimum">
-            <number>0</number>
-           </property>
-           <property name="maximum">
-            <number>10</number>
-           </property>
-           <property name="value">
-            <number>3</number>
-           </property>
-          </widget>
-         </item>
-         <item row="2" column="2">
-          <widget class="QLabel" name="label_28">
-           <property name="layoutDirection">
-            <enum>Qt::LeftToRight</enum>
-           </property>
-           <property name="text">
-            <string>buffer layers</string>
-           </property>
-           <property name="alignment">
-            <set>Qt::AlignRight|Qt::AlignTrailing|Qt::AlignVCenter</set>
-           </property>
-          </widget>
-         </item>
-         <item row="12" column="0">
-          <widget class="QLabel" name="label_29">
-           <property name="text">
-            <string>polyhedral boundary layer</string>
-           </property>
-          </widget>
-         </item>
-         <item row="12" column="1">
-          <widget class="QCheckBox" name="m_CheckBoxBoundaryLayerPolyhedral">
-           <property name="text">
-            <string>activate</string>
-           </property>
-           <property name="checked">
-            <bool>false</bool>
-           </property>
-          </widget>
-         </item>
-         <item row="13" column="0">
-          <widget class="QLabel" name="label_30">
-           <property name="text">
-            <string>triangulate farfield</string>
-           </property>
-          </widget>
-         </item>
-         <item row="13" column="1">
-          <widget class="QCheckBox" name="m_CheckBoxTriangulateFarfield">
-           <property name="text">
-            <string>activate</string>
-           </property>
-           <property name="checked">
+         <item>
+          <widget class="QTextEdit" name="textEditLayerRules">
+           <property name="font">
+            <font>
+             <family>Liberation Mono</family>
+            </font>
+           </property>
+           <property name="toolTip">
+            <string>one rule per line, ended by a semicolon:
+    NAME [&lt;AND&gt; NAME ...] [&lt;OR&gt; ...] = y0 VALUE [, s VALUE] [, n VALUE] [, last_layer VALUE] [, max_height VALUE];
+a wall node matches a rule when it touches every patch named in one of its &lt;OR&gt; parts; a number alone is y0; where rules overlap the finest value wins (the smallest y0, s, last_layer and max_height, the largest n); a setting no rule gives is the field above (n 0 = as many layers as the column takes, n &gt;= 2 = n - 1 layers in every column of the patch)</string>
+           </property>
+           <property name="acceptRichText">
             <bool>false</bool>
            </property>
           </widget>
          </item>
         </layout>
-      </item>
-     </layout>
+       </item>
+      </layout>
      </widget>
     </widget>
    </item>
@@ -916,37 +976,14 @@
   <tabstop>pushButtonEditSource</tabstop>
   <tabstop>pushButtonDeleteSource</tabstop>
   <tabstop>m_ListWidgetPrismaticLayers</tabstop>
-  <tabstop>m_TextEditPrismaticLayers</tabstop>
   <tabstop>pushButton_SelectAll_BC_2</tabstop>
   <tabstop>pushButton_ClearAll_BC_2</tabstop>
-  <tabstop>m_DoubleSpinBoxBoundaryLayerFeatureAngle</tabstop>
-  <tabstop>m_DoubleSpinBoxBoundaryLayerStretchingRatio</tabstop>
-  <tabstop>m_DoubleSpinBoxBoundaryLayerFarfieldRatio</tabstop>
-  <tabstop>m_SpinBoxNormalRelaxationIterations</tabstop>
-  <tabstop>m_SpinBoxHeightRelaxationIterations</tabstop>
-  <tabstop>m_PassBandSlider</tabstop>
-  <tabstop>m_DoubleSpinBoxBoundaryLayerLowerFaceLimit</tabstop>
-  <tabstop>m_DoubleSpinBoxBoundaryLayerUpperFaceLimit</tabstop>
-  <tabstop>m_DoubleSpinBoxBoundaryLayerFaceAngle</tabstop>
-  <tabstop>m_DoubleSpinBoxBoundaryLayerGapHeight</tabstop>
-  <tabstop>m_DoubleSpinBoxBoundaryLayerRadarAngle</tabstop>
-  <tabstop>m_CheckBoxBoundaryLayerNormalVectorGrouping</tabstop>
-  <tabstop>m_DoubleSpinBoxBoundaryLayerGroupingAngle</tabstop>
-  <tabstop>m_CheckBoxBoundaryLayerPolyhedral</tabstop>
-  <tabstop>m_CheckBoxTriangulateFarfield</tabstop>
-  <tabstop>m_LineEditCalcH0</tabstop>
-  <tabstop>m_LineEditCalcH1</tabstop>
-  <tabstop>m_SpinBoxCalcNumLayers</tabstop>
-  <tabstop>m_LineEditCalcTotalH</tabstop>
-  <tabstop>m_PushButtonCalc1</tabstop>
-  <tabstop>m_PushButtonCalc2</tabstop>
-  <tabstop>m_PushButtonCalc3</tabstop>
   <tabstop>buttonBox</tabstop>
   <tabstop>tabWidget</tabstop>
   <tabstop>pushButtonHelp</tabstop>
  </tabstops>
  <resources>
-  <include location="engrid.qrc"/>
+  <include location="engrid.qrc" />
  </resources>
  <connections>
   <connection>

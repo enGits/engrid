@@ -29,8 +29,6 @@
 DeletePickedPoint::DeletePickedPoint() : RemovePoints()
 {
   EG_TYPENAME;
-  //Activate undo/redo
-  setQuickSave(true);
 }
 
 void DeletePickedPoint::operate()

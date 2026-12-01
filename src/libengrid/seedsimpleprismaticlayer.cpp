@@ -31,13 +31,13 @@ SeedSimplePrismaticLayer::SeedSimplePrismaticLayer()
 void SeedSimplePrismaticLayer::setLayerCells(const QVector<vtkIdType> &cells)
 {
   layer_cells.resize(cells.size());
-  qCopy(cells.begin(), cells.end(), layer_cells.begin());
+  std::copy(cells.begin(), cells.end(), layer_cells.begin());
 }
 
 void SeedSimplePrismaticLayer::getLayerCells(QVector<vtkIdType> &cells)
 {
   cells.resize(layer_cells.size());
-  qCopy(layer_cells.begin(), layer_cells.end(), cells.begin());
+  std::copy(layer_cells.begin(), layer_cells.end(), cells.begin());
 }
 
 void SeedSimplePrismaticLayer::prepareLayer()
@@ -445,7 +445,7 @@ void SeedSimplePrismaticLayer::operate()
   
   // copy old cells to the new grid
   for (vtkIdType id_cell = 0; id_cell < m_Grid->GetNumberOfCells(); ++id_cell) {
-    EG_GET_CELL(id_cell, m_Grid);
+    EG_GET_CELL_IDLIST(id_cell, m_Grid);
     if (needs_correction[id_cell]) {
       for (int i_pts = 0; i_pts < num_pts; ++i_pts) {
         pts[i_pts] = old2new[pts[i_pts]];

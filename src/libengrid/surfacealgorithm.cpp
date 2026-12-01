@@ -32,7 +32,9 @@
 SurfaceAlgorithm::SurfaceAlgorithm()
 {
   EG_TYPENAME;
-  getSet("surface meshing", "maximal number of iterations",  5, m_NumMaxIter);
+  // the guard of the mesher's loop: the stop criterion (SurfaceMesher::operate, fluctuation and change ratio limits) ends a run
+  // earlier; a new key, so that the old count of 5 in existing settings files does not become the guard
+  getSet("surface meshing", "maximum number of iterations (the stop criterion ends earlier)", defaultMaxIterations(), m_NumMaxIter);
   getSet("surface meshing", "number of smoothing steps"   ,  2, m_NumSmoothSteps);
   getSet("surface meshing", "number of Delaunay sweeps"   ,  1, m_NumDelaunaySweeps);
   m_NodesPerQuarterCircle = 0;
@@ -46,6 +48,8 @@ SurfaceAlgorithm::SurfaceAlgorithm()
   m_GrowthFactor = 1.5;
   m_FeatureResolution2D = 0;
   m_FeatureResolution3D = 0;
+  m_SwapSurfaceTolerance = 0.05;
+  m_SwapSurfaceHysteresis = 1.5;
   setDeleteNodesOn();
   setInsertNodesOn();
 }
@@ -54,7 +58,14 @@ void SurfaceAlgorithm::readSettings()
 {
   QString buffer = GuiMainWindow::pointer()->getXmlSection("engrid/surface/settings").replace("\n", " ");
   QTextStream in(&buffer, QIODevice::ReadOnly);
-  in >> m_MaxEdgeLength;
+  QString first_token;
+  in >> first_token;
+  bool new_format = (first_token == "v2");
+  if (new_format) {
+    in >> m_MaxEdgeLength;
+  } else {
+    m_MaxEdgeLength = first_token.toDouble();
+  }
   in >> m_MinEdgeLength;
   in >> m_GrowthFactor;
   in >> m_NodesPerQuarterCircle;
@@ -63,12 +74,26 @@ void SurfaceAlgorithm::readSettings()
   QVector<int> tmp_bcs;
   GuiMainWindow::pointer()->getAllBoundaryCodes(tmp_bcs);
   m_BoundaryCodes.clear();
-  if (num_bcs == tmp_bcs.size()) {
+  if (new_format) {
+    QMap<int,int> bc_state_map;
+    for (int i = 0; i < num_bcs; ++i) {
+      int code, state;
+      in >> code >> state;
+      bc_state_map[code] = state;
+    }
     foreach (int bc, tmp_bcs) {
-      int check_state;
-      in >> check_state;
-      if (check_state == 1) {
+      if (bc_state_map.value(bc, 0)) {
         m_BoundaryCodes.insert(bc);
+      }
+    }
+  } else {
+    if (num_bcs == tmp_bcs.size()) {
+      foreach (int bc, tmp_bcs) {
+        int check_state;
+        in >> check_state;
+        if (check_state == 1) {
+          m_BoundaryCodes.insert(bc);
+        }
       }
     }
   }
@@ -76,15 +101,26 @@ void SurfaceAlgorithm::readSettings()
     in >> m_FeatureResolution2D;
     in >> m_FeatureResolution3D;
   }
+  // optional trailing fields; a case written before they existed keeps the defaults
+  {
+    QString token;
+    bool ok;
+    in >> token;
+    double tol = token.toDouble(&ok);
+    if (ok) m_SwapSurfaceTolerance = tol;
+    in >> token;
+    double hyst = token.toDouble(&ok);
+    if (ok && hyst >= 1.0) m_SwapSurfaceHysteresis = hyst;
+  }
 }
 
 void SurfaceAlgorithm::prepare()
 {
   setAllCells();
   readSettings();
-  
+
   EG_VTKDCN(vtkCharArray_t, node_type, m_Grid, "node_type");//node type
-  
+
   updateNodeInfo();
 
 }
@@ -115,6 +151,8 @@ void SurfaceAlgorithm::swap(double delaunay_threshold, bool verbose)
   swap.setMaxNumLoops(m_NumDelaunaySweeps);
   swap.setSmallAreaSwap(m_AllowSmallAreaSwapping);
   swap.setDelaunayThreshold(delaunay_threshold);
+  swap.setSurfaceTolerance(m_SwapSurfaceTolerance);
+  swap.setSurfaceHysteresis(m_SwapSurfaceHysteresis);
   if (verbose) {
     swap.setVerboseOn();
   }
@@ -179,6 +217,39 @@ int SurfaceAlgorithm::deleteNodes()
     } else {
       remove_points.setPerformGeometricChecksOff();
     }
+    remove_points.setSurfaceTolerance(m_SwapSurfaceTolerance);
+    remove_points();
+    if (remove_points.getNumInscribedRemoved() > 0) {
+      cout << "  deleted nodes with three neighbours : " << remove_points.getNumInscribedRemoved() << endl;
+    }
+    if (remove_points.getNumChordRemoved() > 0) {
+      cout << "  deleted nodes on a chord of their boundary line : " << remove_points.getNumChordRemoved() << endl;
+    }
+    return remove_points.getNumRemoved();
+  }
+  return 0;
+}
+
+int SurfaceAlgorithm::deleteInscribedNodes()
+{
+  if (m_DeleteNodes && m_SwapSurfaceTolerance > 0) {
+    RemovePoints remove_points;
+    remove_points.setGrid(m_Grid);
+    remove_points.setBoundaryCodes(m_BoundaryCodes);
+    remove_points.setStretchingFactor(m_StretchingFactor);
+    remove_points.setFeatureAngle(m_FeatureAngle);
+    if (m_RespectFeatureEdgesForDeleteNodes) {
+      remove_points.setProtectFeatureEdgesOn();
+    } else {
+      remove_points.setProtectFeatureEdgesOff();
+    }
+    if (m_PerformGeometricTests) {
+      remove_points.setPerformGeometricChecksOn();
+    } else {
+      remove_points.setPerformGeometricChecksOff();
+    }
+    remove_points.setSurfaceTolerance(m_SwapSurfaceTolerance);
+    remove_points.setInscribedOnly(true);
     remove_points();
     return remove_points.getNumRemoved();
   }

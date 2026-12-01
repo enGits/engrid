@@ -24,6 +24,7 @@
 #include <vtkGenericCell.h>
 
 #include "guimainwindow.h"
+#include "featuretree.h"
 #include "localnodegraphinterface.h"
 #include "checkerboardgraphiterator.h"
 #include "snaptofeatures.h"
@@ -33,7 +34,6 @@ using namespace GeometryTools;
 LaplaceSmoother::LaplaceSmoother() : SurfaceOperation()
 {
   DebugLevel = 0;
-  setQuickSave(true);
   m_UseProjection = true;
   //   m_UseNormalCorrection = false;
   getSet("surface meshing", "under relaxation for smoothing", 0.5, m_UnderRelaxation);
@@ -60,7 +60,7 @@ bool LaplaceSmoother::setNewPosition(vtkIdType id_node, vec3_t x_new)
     m_Grid->GetPoints()->SetPoint(id_node, x_new.data());
     return move;
   }
-  QVector<vec3_t> old_cell_normals(m_Part.n2cGSize(id_node));
+  EgSmallVector<vec3_t, 16> old_cell_normals(m_Part.n2cGSize(id_node));
   EG_VTKDCC(vtkIntArray, cell_code, m_Grid, "cell_code");
   for (int i = 0; i < m_Part.n2cGSize(id_node); ++i) {
     old_cell_normals[i] = GeometryTools::cellNormal(m_Grid, m_Part.n2cGG(id_node, i));
@@ -82,11 +82,75 @@ bool LaplaceSmoother::setNewPosition(vtkIdType id_node, vec3_t x_new)
 
 void LaplaceSmoother::featureCorrection(vtkIdType id_node, CadInterface *cad_interface, vec3_t &x_new)
 {
+  //
+  // A node on a feature line is projected onto THAT line, never onto the nearest one. A pair
+  // of boundary codes is not an identity: sixteen distinct lines of the missile carry the key
+  // (7,8), two of them meeting at each fin rear corner, so the bc-pair snap still lets
+  // distance decide between them.
+  //
+  // The gate is the entity and not node_type, because InsertPoints hands a new node
+  // EG_SIMPLE_VERTEX as soon as one parent is simple: a ring node of a collapsing corner is
+  // typed simple today and is therefore never snapped at all.
+  //
+  FeatureTree *ftree = GuiMainWindow::pointer()->getFeatureTree();
+  if (ftree) {
+    int id_entity = FeatureTree::nodeEntity(m_Grid, id_node);
+    if (ftree->entityType(id_entity) != FeatureTree::NoEntity) {
+      x_new = ftree->snapToEntity(id_entity, x_new);
+      return;
+    }
+  }
+  // no entity: the behaviour of the boundary-code path, which still holds every seam node
+  // that the tree does not cover
   EG_VTKDCN(vtkCharArray_t, node_type, m_Grid, "node_type");
   char type = node_type->GetValue(id_node);
   if (type == EG_FEATURE_EDGE_VERTEX || type == EG_BOUNDARY_EDGE_VERTEX) {
-    x_new = cad_interface->snapToEdge(x_new);
+    int bc1 = -1;
+    int bc2 = -1;
+    if (nodeFeatureLine(id_node, bc1, bc2)) {
+      x_new = cad_interface->snapToEdge(x_new, bc1, bc2);
+    } else {
+      x_new = cad_interface->snapToEdge(x_new);
+    }
   }
+}
+
+/**
+ * Find the feature line a node sits on, identified by the pair of boundary codes which
+ * its incident feature edges separate.
+ *
+ * The node's own boundary codes are not enough: a node which merely touches a second
+ * patch would be routed to a line it is not on. Only the edges through the node count.
+ * A node where more than one line meets is a corner -- there is no single line to snap
+ * to, and the caller falls back to the unrestricted snap.
+ */
+bool LaplaceSmoother::nodeFeatureLine(vtkIdType id_node, int &bc1, int &bc2)
+{
+  EG_VTKDCC(vtkIntArray, cell_code, m_Grid, "cell_code");
+  bool found = false;
+  for (int i = 0; i < m_Part.n2nGSize(id_node); ++i) {
+    vtkIdType id_neigh = m_Part.n2nGG(id_node, i);
+    QVector<vtkIdType> edge_faces;
+    m_Part.getEdgeFaces(id_node, id_neigh, edge_faces);
+    if (edge_faces.size() != 2) {
+      continue;
+    }
+    int code1 = cell_code->GetValue(edge_faces[0]);
+    int code2 = cell_code->GetValue(edge_faces[1]);
+    if (code1 == code2) {
+      continue;   // not a boundary code feature edge
+    }
+    int lo = min(code1, code2);
+    int hi = max(code1, code2);
+    if (!found) {
+      bc1 = lo;
+      bc2 = hi;
+      found = true;
+    } else if (bc1 != lo || bc2 != hi) {
+      return false;   // more than one line through this node: a corner
+    }
+  }
+  return found;
 }
 
 bool LaplaceSmoother::moveNode(vtkIdType id_node, vec3_t &Dx)
@@ -108,19 +172,6 @@ bool LaplaceSmoother::moveNode(vtkIdType id_node, vec3_t &Dx)
       CadInterface *cad = GuiMainWindow::pointer()->getCadInterface(bc);
       x_projected = cad->snapNode(id_node, x_new, m_CorrectCurvature);
       featureCorrection(id_node, cad, x_projected);
-    }
-
-    // compute the minimal length of any edge adjacent to this node
-    // .. This will be used to limit the node movement.
-    // .. Hopefully jammed topologies can be avoided this way.
-    //
-    EG_VTKDCN(vtkDoubleArray, cl, m_Grid, "node_meshdensity_desired");
-    double L_min = cl->GetValue(id_node);
-    for (int i = 0; i < m_Part.n2nGSize(id_node); ++i) {
-      vtkIdType id_neigh = m_Part.n2nGG(id_node, i);
-      vec3_t x_neigh;
-      m_Grid->GetPoint(id_neigh, x_neigh.data());
-      L_min = min(L_min, (x_old - x_neigh).abs());
     }
 
     if (setNewPosition(id_node, x_projected)) {
@@ -187,9 +238,13 @@ void LaplaceSmoother::operate()
   }
   QVector<int> bcs;
   GuiMainWindow::pointer()->getAllBoundaryCodes(bcs);
+  // one partition of the whole grid for every CAD interface (what each of them built for itself
+  // before: the tracked partition is the all-cells partition, and the grid does not change during
+  // the sweeps); the interfaces return to their own partitions at the end
+  MeshPartition fpart(m_Grid, true);
   if (m_UseProjection) {
     foreach (int bc, bcs) {
-      GuiMainWindow::pointer()->getCadInterface(bc)->setForegroundGrid(m_Grid);
+      GuiMainWindow::pointer()->getCadInterface(bc)->setForegroundPartition(&fpart);
     }
   }
   updateNodeInfo();
@@ -206,13 +261,15 @@ void LaplaceSmoother::operate()
   setAllSurfaceCells();
   l2g_t  nodes = m_Part.getNodes();
   m_NodeToBc.resize(nodes.size());
+  EgSmallVector<int, 8> node_bcs;
   for (int i_nodes = 0; i_nodes < nodes.size(); ++i_nodes) {
-    QSet<int> bcs;
+    node_bcs.clear();
     for (int j = 0; j < m_Part.n2cLSize(i_nodes); ++j) {
-      bcs.insert(cell_code->GetValue(m_Part.n2cLG(i_nodes, j)));
+      node_bcs.insertUnique(cell_code->GetValue(m_Part.n2cLG(i_nodes, j)));
     }
-    m_NodeToBc[i_nodes].resize(bcs.size());
-    qCopy(bcs.begin(), bcs.end(), m_NodeToBc[i_nodes].begin());
+    egQSetOrder(node_bcs);   // the order of the former QSet<int>: its first entry picks the CAD interface
+    m_NodeToBc[i_nodes].resize(node_bcs.size());
+    std::copy(node_bcs.begin(), node_bcs.end(), m_NodeToBc[i_nodes].begin());
   }
 
   QVector<vec3_t> x_new(nodes.size());
@@ -232,9 +289,13 @@ void LaplaceSmoother::operate()
     }
   }
 
+  FeatureTree *ftree = GuiMainWindow::pointer()->getFeatureTree();
+
   for (int i_iter = 0; i_iter < m_NumberOfIterations; ++i_iter) {
     m_Success = true;
-    computeNormals();
+    if (m_UseNormalCorrection) {
+      computeNormals();   // the node normals are read only by the normal correction
+    }
 
     for (int i_nodes = 0; i_nodes < nodes.size(); ++i_nodes) {
       vtkIdType id_node = nodes[i_nodes];
@@ -243,24 +304,30 @@ void LaplaceSmoother::operate()
         if (smooth_node[id_node] && node_type->GetValue(id_node) != EG_FIXED_VERTEX) {
           if (node_type->GetValue(id_node) != EG_FIXED_VERTEX) {
             QVector<vtkIdType> snap_points = getPotentialSnapPoints(id_node);
-            vec3_t n(0,0,0);
             vec3_t x_old = x_new[i_nodes];
+            //
+            // A feature edge vertex is smoothed between its two neighbours along the line. With a single snap
+            // point the Laplace step is "move to that node": where a feature line fades inside a patch (the
+            // mesh node next to the corner is typed feature edge, the one after it simple), the first node
+            // has only the fixed corner as snap point and halves its distance to it with every step until it
+            // sits on it (ConcaveConvex, 2026-09-24: nodes 3130 and 6084, 6.7e-8 and 1.7e-6 from the corners
+            // 51 and 89, with two triangles of zero area each). Such a node is not smoothed. The snap points
+            // themselves stay as they are: RemovePoints needs the single one to take the node out.
+            //
+            if (node_type->GetValue(id_node) == EG_FEATURE_EDGE_VERTEX && snap_points.size() < 2) {
+              snap_points.clear();
+            }
 
             if (snap_points.size() > 0) {
               vec3_t x;
               x_new[i_nodes] = vec3_t(0,0,0);
               double w_tot = 0;
-              double L_min = 1e99;
               foreach (vtkIdType id_snap_node, snap_points) {
                 m_Grid->GetPoint(id_snap_node, x.data());
                 double w = 1.0;
                 w_tot += w;
                 x_new[i_nodes] += w*x;
-                n += m_NodeNormal[id_snap_node];
-                double L = (x - x_old).abs();
-                L_min = min(L, L_min);
               }
-              n.normalise();
               x_new[i_nodes] *= 1.0/w_tot;
             } else {
               x_new[i_nodes] = x_old;
@@ -294,6 +361,11 @@ void LaplaceSmoother::operate()
 */
     if (m_Success) {
       break;
+    }
+  }
+  if (m_UseProjection) {
+    foreach (int bc, bcs) {
+      GuiMainWindow::pointer()->getCadInterface(bc)->setForegroundGrid(m_Grid);
     }
   }
 }

@@ -20,6 +20,7 @@
 // ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 #include "physicalboundarycondition.h"
 
+#include <QIODevice>
 #include <QStringList>
 #include <QtDebug>
 

@@ -1,0 +1,239 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ui version="4.0">
+ <class>GuiFlowConditions</class>
+ <widget class="QDialog" name="GuiFlowConditions">
+  <property name="geometry">
+   <rect>
+    <x>0</x>
+    <y>0</y>
+    <width>1100</width>
+    <height>760</height>
+   </rect>
+  </property>
+  <property name="windowTitle">
+   <string>flow conditions</string>
+  </property>
+  <layout class="QVBoxLayout" name="verticalLayout">
+   <item>
+    <layout class="QHBoxLayout" name="horizontalLayoutTop">
+     <item>
+      <widget class="QGroupBox" name="groupBoxFlight">
+       <property name="title">
+        <string>flight condition (tick the two given quantities; temperature and pressure count as one)</string>
+       </property>
+       <layout class="QGridLayout" name="gridFlight"/>
+      </widget>
+     </item>
+     <item>
+      <widget class="QGroupBox" name="groupBoxWall">
+       <property name="title">
+        <string>wall and layer</string>
+       </property>
+       <layout class="QGridLayout" name="gridWall">
+        <item row="0" column="0">
+         <widget class="QLabel" name="labelYPlus">
+          <property name="text">
+           <string>target y+</string>
+          </property>
+         </widget>
+        </item>
+        <item row="0" column="1">
+         <widget class="QLineEdit" name="lineEditYPlus">
+          <property name="toolTip">
+           <string>the first cell height y0 of every reference length is computed for this y+</string>
+          </property>
+         </widget>
+        </item>
+        <item row="1" column="0">
+         <widget class="QLabel" name="labelY0Check">
+          <property name="text">
+           <string>first cell height to check [m]</string>
+          </property>
+         </widget>
+        </item>
+        <item row="1" column="1">
+         <widget class="QLineEdit" name="lineEditY0Check">
+          <property name="toolTip">
+           <string>the y+ this height gives is reported per reference length (0 = none)</string>
+          </property>
+         </widget>
+        </item>
+        <item row="2" column="0">
+         <widget class="QCheckBox" name="checkBoxAdiabatic">
+          <property name="text">
+           <string>adiabatic wall</string>
+          </property>
+          <property name="toolTip">
+           <string>unticked: the wall temperature on the right holds for every reference length</string>
+          </property>
+         </widget>
+        </item>
+        <item row="2" column="1">
+         <widget class="QLineEdit" name="lineEditWallTemperature">
+          <property name="toolTip">
+           <string>wall temperature [K] when the wall is not adiabatic</string>
+          </property>
+         </widget>
+        </item>
+        <item row="3" column="0">
+         <widget class="QLabel" name="labelTransition">
+          <property name="text">
+           <string>transition Reynolds number</string>
+          </property>
+         </widget>
+        </item>
+        <item row="3" column="1">
+         <widget class="QLineEdit" name="lineEditTransition">
+          <property name="toolTip">
+           <string>a reference length with a smaller free-stream Reynolds number is laminar (regime auto)</string>
+          </property>
+         </widget>
+        </item>
+        <item row="4" column="0">
+         <widget class="QLabel" name="labelGrowth">
+          <property name="text">
+           <string>layer growth ratio</string>
+          </property>
+         </widget>
+        </item>
+        <item row="4" column="1">
+         <widget class="QLineEdit" name="lineEditGrowth">
+          <property name="toolTip">
+           <string>for the number of layers from y0 to the boundary layer thickness (0 = not reported)</string>
+          </property>
+         </widget>
+        </item>
+        <item row="5" column="0">
+         <widget class="QLabel" name="labelTu">
+          <property name="text">
+           <string>turbulence intensity (fraction)</string>
+          </property>
+         </widget>
+        </item>
+        <item row="5" column="1">
+         <widget class="QLineEdit" name="lineEditTu">
+          <property name="toolTip">
+           <string>with the viscosity ratio: the far-field k, omega and epsilon (0 = none)</string>
+          </property>
+         </widget>
+        </item>
+        <item row="6" column="0">
+         <widget class="QLabel" name="labelViscosityRatio">
+          <property name="text">
+           <string>eddy viscosity ratio</string>
+          </property>
+         </widget>
+        </item>
+        <item row="6" column="1">
+         <widget class="QLineEdit" name="lineEditViscosityRatio">
+          <property name="toolTip">
+           <string>mu_t / mu of the far field (0 = none)</string>
+          </property>
+         </widget>
+        </item>
+       </layout>
+      </widget>
+     </item>
+     <item>
+      <widget class="QGroupBox" name="groupBoxState">
+       <property name="title">
+        <string>state</string>
+       </property>
+       <layout class="QVBoxLayout" name="verticalLayoutState">
+        <item>
+         <widget class="QPlainTextEdit" name="textState">
+          <property name="readOnly">
+           <bool>true</bool>
+          </property>
+         </widget>
+        </item>
+       </layout>
+      </widget>
+     </item>
+    </layout>
+   </item>
+   <item>
+    <widget class="QLabel" name="labelStatus">
+     <property name="text">
+      <string/>
+     </property>
+     <property name="wordWrap">
+      <bool>true</bool>
+     </property>
+    </widget>
+   </item>
+   <item>
+    <widget class="QGroupBox" name="groupBoxReferences">
+     <property name="title">
+      <string>reference lengths (the first one carries the Reynolds number of the flight condition)</string>
+     </property>
+     <layout class="QVBoxLayout" name="verticalLayoutReferences">
+      <item>
+       <widget class="QTableWidget" name="tableReferences"/>
+      </item>
+      <item>
+       <layout class="QHBoxLayout" name="horizontalLayoutButtons">
+        <item>
+         <widget class="QPushButton" name="pushButtonAddRow">
+          <property name="text">
+           <string>add length</string>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <widget class="QPushButton" name="pushButtonRemoveRow">
+          <property name="text">
+           <string>remove length</string>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <widget class="QPushButton" name="pushButtonLayerRules">
+          <property name="text">
+           <string>write layer rules (y0 per patch)</string>
+          </property>
+          <property name="toolTip">
+           <string>one rule "PATCH = y0 VALUE;" per patch named in the table into the layer rules of the mesh parameters (the smallest y0 where rows share a patch); other rules stay</string>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <spacer name="horizontalSpacer">
+          <property name="orientation">
+           <enum>Qt::Horizontal</enum>
+          </property>
+         </spacer>
+        </item>
+       </layout>
+      </item>
+     </layout>
+    </widget>
+   </item>
+   <item>
+    <widget class="QDialogButtonBox" name="buttonBox">
+     <property name="orientation">
+      <enum>Qt::Horizontal</enum>
+     </property>
+     <property name="standardButtons">
+      <set>QDialogButtonBox::Cancel|QDialogButtonBox::Ok</set>
+     </property>
+    </widget>
+   </item>
+  </layout>
+ </widget>
+ <resources/>
+ <connections>
+  <connection>
+   <sender>buttonBox</sender>
+   <signal>accepted()</signal>
+   <receiver>GuiFlowConditions</receiver>
+   <slot>accept()</slot>
+  </connection>
+  <connection>
+   <sender>buttonBox</sender>
+   <signal>rejected()</signal>
+   <receiver>GuiFlowConditions</receiver>
+   <slot>reject()</slot>
+  </connection>
+ </connections>
+</ui>

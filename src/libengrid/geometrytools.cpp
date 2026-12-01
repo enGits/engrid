@@ -332,12 +332,49 @@ vec3_t cellNormal(vtkUnstructuredGrid *grid, vtkIdType i)
 
 double cellVA(vtkUnstructuredGrid *grid, vtkIdType cellId, bool neg)
 {
+  vtkIdType cellType = grid->GetCellType(cellId);
+  if (cellType == VTK_POLYHEDRON) {
+    // the divergence theorem over the face stream, every face a fan about its first node (the faces of a
+    // polyhedron are wound outward); the fixed point buffer below is for the standard cells only
+    vtkSmartPointer<vtkIdList> stream = vtkSmartPointer<vtkIdList>::New();
+    grid->GetFaceStream(cellId, stream);
+    double v = 0;
+    vtkIdType idx = 0;
+    const vtkIdType num_faces = stream->GetId(idx++);
+    for (vtkIdType i = 0; i < num_faces; ++i) {
+      const vtkIdType n = stream->GetId(idx++);
+      vec3_t x0;
+      grid->GetPoint(stream->GetId(idx), x0.data());
+      for (vtkIdType j = 1; j + 1 < n; ++j) {
+        vec3_t x1, x2;
+        grid->GetPoint(stream->GetId(idx + j), x1.data());
+        grid->GetPoint(stream->GetId(idx + j + 1), x2.data());
+        v += (x0 * (x1.cross(x2)))/6.0;
+      }
+      idx += n;
+    }
+    return neg ? v : fabs(v);
+  }
+  if (cellType == VTK_POLYGON) {
+    // Newell's area of a polygon with any number of nodes
+    EG_GET_CELL(cellId, grid);
+    vec3_t n(0, 0, 0);
+    for (vtkIdType j = 0; j < num_pts; ++j) {
+      vec3_t a, b;
+      grid->GetPoint(pts[j], a.data());
+      grid->GetPoint(pts[(j + 1) % num_pts], b.data());
+      n[0] += (a[1] - b[1])*(a[2] + b[2]);
+      n[1] += (a[2] - b[2])*(a[0] + b[0]);
+      n[2] += (a[0] - b[0])*(a[1] + b[1]);
+    }
+    return 0.5*n.abs();
+  }
   vec3_t p[8];
   EG_GET_CELL(cellId, grid);
-  for (int i_pts = 0; i_pts < num_pts; ++i_pts) {
+  const vtkIdType num_fetch = std::min<vtkIdType>(num_pts, 8);
+  for (int i_pts = 0; i_pts < num_fetch; ++i_pts) {
     grid->GetPoints()->GetPoint(pts[i_pts], p[i_pts].data());
   }
-  vtkIdType cellType = grid->GetCellType(cellId);
   if      (cellType == VTK_TRIANGLE)   return triArea (p[0], p[1], p[2]);
   else if (cellType == VTK_QUAD)       return quadArea(p[0], p[1], p[2], p[3]);
   else if (cellType == VTK_TETRA)      return tetraVol(p[0], p[1], p[2], p[3], neg);

@@ -34,6 +34,9 @@ private: // attributes
 
   bool m_CreateBoundaryLayer;
   bool m_FirstCall;
+  int  m_MaxNumPasses;   ///< TetGen passes: the second and later passes refine against the previous mesh as background (default 2)
+  bool m_RefineInPlace;  ///< default true: passes after the first refine the existing mesh with per-tetrahedron volume bounds (TetGen -r); false = remesh against the previous mesh as background (the old two-pass scheme)
+  double m_RefineQuality; ///< radius-edge bound of the passes after the first (default 1.6; <= 0 = none, volume-driven only); the first pass keeps 1.2
   bool m_Debug;
 
   vtkSmartPointer<vtkUnstructuredGrid> m_BackgroundGrid;
@@ -53,6 +56,10 @@ protected: // methods
   
 
 public: // methods
+
+  void setMaxNumPasses(int n) { m_MaxNumPasses = n; }
+  void setRefineInPlace(bool r) { m_RefineInPlace = r; }
+  void setRefineQuality(double q) { m_RefineQuality = q; }
   
   CreateVolumeMesh();
   void setBoundaryLayerOn();

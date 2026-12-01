@@ -51,6 +51,8 @@ public:
   XmlHandler(QString tagName, QObject *parent = 0);///< Constructor
   bool openXml(QString file_name);///< Open XML file
   bool saveXml(QString file_name);///< Save XML file
+  QString toBuffer();                 ///< the case's XML as text, the way saveXml writes it
+  bool    fromBuffer(QString buffer); ///< replace the document by that text (what openXml does with a file)
   QString getXmlSection(QString name);///< get contents of XML section
   void setXmlSection(QString name, QString contents);///< set contents of XML section
   void resetXmlDoc();///< Initialize or reset m_XmlDoc

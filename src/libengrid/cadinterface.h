@@ -39,10 +39,12 @@ private: // attributes
 protected: // attributes
 
   vtkUnstructuredGrid* m_FGrid;               ///< the foreground grid to project
-  MeshPartition        m_FPart;               ///< MeshPartition for the foreground grid
+  MeshPartition        m_FPart;               ///< MeshPartition for the foreground grid (own, tracking the grid)
+  MeshPartition       *m_FPartShared;         ///< a partition of the foreground grid handed in by the caller (shared between the interfaces), or NULL
   QVector<vec3_t>      m_RayPoints;           ///< template for ray cloud to snap points
   vec3_t               m_LastNormal;          ///< last surface normal which was encountered
   double               m_LastRadius;          ///< last surface radius which was encountered
+  double               m_LastFacetWidth;      ///< width of the coplanar input facet (strip) the last snap hit; 0 if the geometry has no facets
   bool                 m_Failed;              ///< did the last operation fail
   bool                 m_ShootRayImplemented; ///< flag to determine if shootRay has been implemented
   double               m_CriticalSnapLength;  ///< relative distance to decide between project or real snap
@@ -57,6 +59,42 @@ protected: // methods
    * rather than preventing instantiation by using abstract methods (=0).
    */
   void notImplemented();
+
+  /**
+   * @brief radius of curvature of a faceted input surface, per facet corner, and the width of every facet
+   *
+   * The facets of an exported surface are chords of the true surface: two facets meeting at an edge with the dihedral
+   * angle theta touch the surface half their heights h away from the edge, so R = h / theta (exact for any chord
+   * lengths on a circle). Every edge with two faces and theta below the feature angle hands the value to the end of
+   * the edge nearer to the centroid of each face (a long facet has a different width at each end: the frustum).
+   * Creases (theta >= feature angle) and open edges carry no curvature; they split the faces around a node into
+   * sectors, and every corner of a face gets the smallest radius of the edges of its own sector at that node (the
+   * base plate of a cylinder stays flat at the rim, the wall keeps its radius). A corner without a value is flat
+   * (EG_LARGE_REAL). Measured 2026-11-11: within 1 % of the true radius on cylinders of 16 to 128 segments, both
+   * rings of a frustum and every stage of a launcher; flat plates and boxes flat.
+   * @param grid           the input surface (triangles; polygons are treated by their area and longest edge)
+   * @param part           a partition of all its cells (neighbour tables)
+   * @param feature_angle  the case's feature angle in radians
+   * @param corner_radius  on return 3 values per cell (index 3*id_cell + corner; only the first three corners of a polygon)
+   * @param facet_width    on return the width of every cell: the extent of its coplanar region (faces joined across
+   *                       edges turning less than 0.06 degrees, so a flat strip tiled by many triangles counts as one
+   *                       facet) along the minor axis of that region's nodes in the plane; a triangle straddling two
+   *                       strips takes the width of its neighbours across non-crease edges
+   */
+  static void computeFacetCurvature(vtkUnstructuredGrid *grid, MeshPartition &part, double feature_angle,
+                                    QVector<double> &corner_radius, QVector<double> &facet_width);
+
+  /**
+   * @brief the radius at a point of a facet from the three corner radii: the curvature 1/R is interpolated linearly
+   * (a flat corner contributes nothing, so a facet between a rim and a flat interior coarsens linearly instead of
+   * taking the rim's radius everywhere)
+   * @param R   the three corner radii (EG_LARGE_REAL = flat)
+   * @param w   the barycentric weights of the point
+   */
+  static double interpolateRadius(const double *R, const double *w);
+
+  /// barycentric weights w of x in the triangle a, b, c (x is assumed to lie in its plane; clamped to the triangle)
+  static void barycentricWeights(vec3_t a, vec3_t b, vec3_t c, vec3_t x, double *w);
 
   /**
    * @brief set the name
@@ -80,6 +118,15 @@ public:
   CadInterface();
 
   void setForegroundGrid(vtkUnstructuredGrid* grid);
+
+  /**
+   * Use a partition of the foreground grid (all cells) which the caller owns and keeps valid. The smoother
+   * hands one partition to every interface instead of letting each of them build its own tables of the
+   * same grid. setForegroundGrid() returns to the own partition.
+   */
+  void setForegroundPartition(MeshPartition *part);
+
+  MeshPartition& fpart() { return m_FPartShared ? *m_FPartShared : m_FPart; } ///< the partition of the foreground grid in use
 
   QString name() { return m_Name; }
 
@@ -123,6 +170,16 @@ public:
 
   virtual vec3_t snapWithNormal(vec3_t x, vec3_t, bool correct_curvature = false) { return snap(x, correct_curvature); }
   virtual vec3_t snapToEdge(vec3_t x) { notImplemented(); return vec3_t(); }
+
+  /**
+   * Snap to one identified feature line rather than to the nearest one.
+   *
+   * A feature line is identified by the pair of boundary codes it separates. Snapping to
+   * the nearest line pulls a node across a thin sheet as soon as the opposite rim is
+   * closer than the local mesh size, which is the normal case on a one cell wide strip
+   * (a wing tip). Falls back to the unrestricted snap if the line is unknown here.
+   */
+  virtual vec3_t snapToEdge(vec3_t x, int, int) { return snapToEdge(x); }
   virtual vec3_t snapToCorner(vec3_t x) { notImplemented(); return vec3_t(); }
 
   /**
@@ -202,6 +259,7 @@ public:
   bool      failed()           { return m_Failed; }
   vec3_t    getLastNormal()    { return m_LastNormal; }
   double    getLastRadius()    { return m_LastRadius; }
+  double    getLastFacetWidth() { return m_LastFacetWidth; }
 
 };
 

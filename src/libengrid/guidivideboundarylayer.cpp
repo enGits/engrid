@@ -371,7 +371,7 @@ void GuiDivideBoundaryLayer::operate()
     }
     vtkIdType id_new_cell;
     for (vtkIdType id_cell = 0; id_cell < m_Grid->GetNumberOfCells(); ++id_cell) {
-      EG_GET_CELL(id_cell, m_Grid);
+      EG_GET_CELL_IDLIST(id_cell, m_Grid);
       bool insert_cell = true;
       if (m_Grid->GetCellType(id_cell) == VTK_WEDGE) {
         insert_cell = false;

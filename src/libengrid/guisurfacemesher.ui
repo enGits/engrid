@@ -7,7 +7,7 @@
     <x>0</x>
     <y>0</y>
     <width>322</width>
-    <height>272</height>
+    <height>320</height>
    </rect>
   </property>
   <property name="windowTitle">
@@ -22,63 +22,117 @@
      <item row="0" column="0">
       <widget class="QLabel" name="label">
        <property name="text">
-        <string>number of iterations</string>
+        <string>maximum number of iterations</string>
        </property>
       </widget>
      </item>
      <item row="0" column="1">
       <widget class="QSpinBox" name="m_SpinBoxIterations">
+       <property name="toolTip">
+        <string>the mesher stops with the first iteration whose fluctuation ratio and |change ratio| are at or below the two limits, and after this many iterations at the latest</string>
+       </property>
        <property name="minimum">
         <number>1</number>
        </property>
        <property name="maximum">
-        <number>20</number>
-       </property>
-      </widget>
-     </item>
-     <item row="5" column="1">
-      <widget class="QCheckBox" name="m_CheckBoxSmooth">
-       <property name="text">
-        <string/>
-       </property>
-      </widget>
-     </item>
-     <item row="1" column="1">
-      <widget class="QSpinBox" name="m_SpinBoxSmoothSteps">
-       <property name="maximum">
-        <number>20</number>
-       </property>
-      </widget>
-     </item>
-     <item row="2" column="1">
-      <widget class="QSpinBox" name="m_SpinBoxDelaunaySweeps">
-       <property name="maximum">
-        <number>20</number>
+        <number>200</number>
        </property>
       </widget>
      </item>
      <item row="1" column="0">
+      <widget class="QLabel" name="label_7">
+       <property name="text">
+        <string>stop when the fluctuation ratio is at most</string>
+       </property>
+      </widget>
+     </item>
+     <item row="1" column="1">
+      <widget class="QDoubleSpinBox" name="m_SpinBoxFluctuationLimit">
+       <property name="toolTip">
+        <string>fluctuation ratio of an iteration = max(inserted nodes, deleted nodes) / nodes before the iteration</string>
+       </property>
+       <property name="suffix">
+        <string> %</string>
+       </property>
+       <property name="decimals">
+        <number>2</number>
+       </property>
+       <property name="maximum">
+        <double>100.000000000000000</double>
+       </property>
+       <property name="singleStep">
+        <double>0.100000000000000</double>
+       </property>
+       <property name="value">
+        <double>2.000000000000000</double>
+       </property>
+      </widget>
+     </item>
+     <item row="2" column="0">
+      <widget class="QLabel" name="label_8">
+       <property name="text">
+        <string>stop when |change ratio| is at most</string>
+       </property>
+      </widget>
+     </item>
+     <item row="2" column="1">
+      <widget class="QDoubleSpinBox" name="m_SpinBoxChangeLimit">
+       <property name="toolTip">
+        <string>change ratio of an iteration = (inserted nodes - deleted nodes) / nodes before the iteration, taken by absolute value</string>
+       </property>
+       <property name="suffix">
+        <string> %</string>
+       </property>
+       <property name="decimals">
+        <number>2</number>
+       </property>
+       <property name="maximum">
+        <double>100.000000000000000</double>
+       </property>
+       <property name="singleStep">
+        <double>0.100000000000000</double>
+       </property>
+       <property name="value">
+        <double>0.500000000000000</double>
+       </property>
+      </widget>
+     </item>
+     <item row="3" column="0">
       <widget class="QLabel" name="label_2">
        <property name="text">
         <string>number of smoothing steps per iteration</string>
        </property>
       </widget>
      </item>
-     <item row="2" column="0">
+     <item row="3" column="1">
+      <widget class="QSpinBox" name="m_SpinBoxSmoothSteps">
+       <property name="maximum">
+        <number>20</number>
+       </property>
+      </widget>
+     </item>
+     <item row="4" column="0">
       <widget class="QLabel" name="label_3">
        <property name="text">
         <string>number of Delaunay sweeps per iteration</string>
        </property>
       </widget>
      </item>
-     <item row="5" column="0">
-      <widget class="QLabel" name="label_4">
-       <property name="text">
-        <string>correct curvature (smooth surfaces)</string>
+     <item row="4" column="1">
+      <widget class="QSpinBox" name="m_SpinBoxDelaunaySweeps">
+       <property name="maximum">
+        <number>20</number>
        </property>
       </widget>
      </item>
-     <item row="3" column="1">
+     <item row="5" column="0">
+      <widget class="QLabel" name="label_5">
+       <property name="text">
+        <string>insert nodes</string>
+       </property>
+      </widget>
+     </item>
+     <item row="5" column="1">
       <widget class="QCheckBox" name="m_CheckBoxInsert">
        <property name="text">
         <string/>
@@ -88,21 +142,14 @@
        </property>
       </widget>
      </item>
-     <item row="3" column="0">
-      <widget class="QLabel" name="label_5">
-       <property name="text">
-        <string>insert nodes</string>
-       </property>
-      </widget>
-     </item>
-     <item row="4" column="0">
+     <item row="6" column="0">
       <widget class="QLabel" name="label_6">
        <property name="text">
         <string>delete nodes</string>
        </property>
       </widget>
      </item>
-     <item row="4" column="1">
+     <item row="6" column="1">
       <widget class="QCheckBox" name="m_CheckBoxDelete">
        <property name="text">
         <string/>
@@ -112,20 +159,17 @@
        </property>
       </widget>
      </item>
-     <item row="6" column="1">
-      <widget class="QCheckBox" name="m_CheckBoxBCodesFeatures">
+     <item row="7" column="0">
+      <widget class="QLabel" name="label_4">
        <property name="text">
-        <string/>
-       </property>
-       <property name="checked">
-        <bool>true</bool>
+        <string>correct curvature (smooth surfaces)</string>
        </property>
       </widget>
      </item>
-     <item row="6" column="0">
-      <widget class="QLabel" name="label_7">
+     <item row="7" column="1">
+      <widget class="QCheckBox" name="m_CheckBoxSmooth">
        <property name="text">
-        <string>feature edges defined by boundary codes</string>
+        <string/>
        </property>
       </widget>
      </item>
@@ -158,12 +202,13 @@
  </widget>
  <tabstops>
   <tabstop>m_SpinBoxIterations</tabstop>
+  <tabstop>m_SpinBoxFluctuationLimit</tabstop>
+  <tabstop>m_SpinBoxChangeLimit</tabstop>
   <tabstop>m_SpinBoxSmoothSteps</tabstop>
   <tabstop>m_SpinBoxDelaunaySweeps</tabstop>
   <tabstop>m_CheckBoxInsert</tabstop>
   <tabstop>m_CheckBoxDelete</tabstop>
   <tabstop>m_CheckBoxSmooth</tabstop>
-  <tabstop>m_CheckBoxBCodesFeatures</tabstop>
   <tabstop>buttonBox</tabstop>
  </tabstops>
  <resources/>

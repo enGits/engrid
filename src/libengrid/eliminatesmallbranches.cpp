@@ -20,7 +20,6 @@
 // ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 
 #include "eliminatesmallbranches.h"
-#include "createvolumemesh.h"
 #include "engrid.h"
 #include "guimainwindow.h"
 
@@ -341,7 +340,7 @@ void EliminateSmallBranches::operate()
   EG_VTKDCC(vtkIntArray, cell_curdir, new_grid, "cell_curdir");
   for (vtkIdType id_cell = 0; id_cell < m_Grid->GetNumberOfCells(); ++id_cell) {
     if (!m_DeleteCell[id_cell]) {
-      EG_GET_CELL(id_cell, m_Grid);
+      EG_GET_CELL_IDLIST(id_cell, m_Grid);
       for (int i = 0; i < num_pts; ++i) {
         pts[i] = old2new[pts[i]];
         if (pts[i] == -1) {

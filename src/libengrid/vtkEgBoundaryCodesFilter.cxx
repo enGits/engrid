@@ -59,7 +59,7 @@ void vtkEgBoundaryCodesFilter::ExecuteEg()
     }
     
     if (add) {
-      EG_GET_CELL(cellId, m_Input);
+      EG_GET_CELL_IDLIST(cellId, m_Input);
       vtkIdType newCell = m_Output->InsertNextCell(m_Input->GetCellType(cellId), ptIds);
       copyCellData(m_Input, cellId, m_Output, newCell);
       for (int i = 0; i < num_pts; i++) {

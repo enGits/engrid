@@ -26,6 +26,7 @@
 
 class BoxSelect : public Operation
 {
+  EG_NOT_UNDOABLE   // a stub
 private:
   vtkBoxWidget *boxWidget;
   

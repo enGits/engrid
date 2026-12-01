@@ -18,6 +18,7 @@
 // + along with enGrid. If not, see <http://www.gnu.org/licenses/>.       +
 // +                                                                      +
 // ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+#include <vtkVersionMacros.h>
 #include "egvtkobject.h"
 #include "engrid.h"
 #include "guimainwindow.h"
@@ -28,6 +29,7 @@
 #include <vtkCellType.h>
 #include <vtkIdList.h>
 #include <vtkCell.h>
+#include <vtkGenericCell.h>
 #include <vtkSignedCharArray.h>
 #include <vtkCellArray.h>
 #include <vtkSmartPointer.h>
@@ -102,7 +104,11 @@ void EgVtkObject::createNodeToBcMapping
   EG_BUG;
   bcs.fill(QSet<int>(), grid->GetNumberOfPoints());
   grid->BuildLinks();
+#if VTK_VERSION_NUMBER >= VTK_VERSION_CHECK(9, 4, 0)
+  auto abstract_links = grid->GetLinks();       // VTK 9.4 dropped GetCellLinks()
+#else
   auto abstract_links = grid->GetCellLinks();
+#endif
   auto cell_links = dynamic_cast<vtkCellLinks*>(abstract_links);
   EG_VTKDCC(vtkIntArray, cell_code, grid, "cell_code");
   for (vtkIdType nodeId = 0; nodeId < grid->GetNumberOfPoints(); ++nodeId) {
@@ -149,24 +155,41 @@ void EgVtkObject::createNodeToCell
 {
   n2c.fill(QVector<int>(), nodes.size());
   QVector<int> count(nodes.size(),0);
-  for (vtkIdType i_cells = 0; i_cells < cells.size(); ++i_cells) {
-    QList<vtkIdType> pts;
-    getPointsOfCell(grid, cells[i_cells], pts);
-    foreach (vtkIdType id_node, pts) {
-      ++count[_nodes[id_node]];
+  std::vector<int*> fill(nodes.size(), NULL);   // write positions in the second pass
+  EgCellArrayView view(grid);
+  for (int pass = 0; pass < 2; ++pass) {
+    if (pass == 1) {
+      for (int i = 0; i < nodes.size(); ++i) {
+        n2c[i].resize(count[i]);
+        fill[i] = n2c[i].data();
+      }
     }
-  }
-  for (int i = 0; i < nodes.size(); ++i) {
-    n2c[i].resize(count[i]);
-    count[i] = 0;
-  }
-  for (vtkIdType i_cells = 0; i_cells < cells.size(); ++i_cells) {
-    QList<vtkIdType> pts;
-    getPointsOfCell(grid, cells[i_cells], pts);
-    foreach (vtkIdType id_node, pts) {
-      int i_nodes = _nodes[id_node];
-      n2c[i_nodes][count[i_nodes]] = i_cells;
-      ++count[i_nodes];
+    for (vtkIdType i_cells = 0; i_cells < cells.size(); ++i_cells) {
+      if (egCellType(grid, cells[i_cells]) == VTK_POLYHEDRON) {
+        // a polyhedron lists the points of every face, with repetitions, as before
+        QList<vtkIdType> pts;
+        getPointsOfCell(grid, cells[i_cells], pts);
+        foreach (vtkIdType id_node, pts) {
+          int i_nodes = _nodes[id_node];
+          if (pass == 0) {
+            ++count[i_nodes];
+          } else {
+            *fill[i_nodes]++ = i_cells;
+          }
+        }
+      } else {
+        vtkIdType        num_pts;
+        const vtkIdType *pts;
+        view.get(cells[i_cells], num_pts, pts);
+        for (int j = 0; j < num_pts; ++j) {
+          int i_nodes = _nodes[pts[j]];
+          if (pass == 0) {
+            ++count[i_nodes];
+          } else {
+            *fill[i_nodes]++ = i_cells;
+          }
+        }
+      }
     }
   }
 }
@@ -300,12 +323,54 @@ void EgVtkObject::createNodeToNode
   vtkUnstructuredGrid    *grid
 )
 {
-  QVector<QSet<int> > n2n_set;
-  createNodeToNode(cells, nodes, _nodes, n2n_set, grid);
-  n2n.resize(n2n_set.size());
-  for (int i = 0; i < n2n.size(); ++i) {
-    n2n[i].resize(n2n_set[i].size());
-    qCopy(n2n_set[i].begin(), n2n_set[i].end(), n2n[i].begin());
+  // the neighbours of every node in insertion order, then re-ordered as the former QSet<int> per node
+  // iterated them: that order reaches the results through the smoothing stencils
+  std::vector< EgSmallVector<int, 16> > lists(nodes.size());
+  EgCellArrayView view(grid);
+  foreach (vtkIdType id_cell, cells) {
+    if (isSurface(id_cell, grid)) {
+      vtkIdType        num_pts;
+      const vtkIdType *pts;
+      view.get(id_cell, num_pts, pts);
+      for (int i = 0; i < num_pts; ++i) {
+        int n1 = _nodes[pts[i]];
+        int n2 = _nodes[pts[(i + 1) % num_pts]];
+        lists[n1].insertUnique(n2);
+        lists[n2].insertUnique(n1);
+      }
+    } else {
+      vtkIdType num_faces = 0;
+      vtkIdType type_cell = grid->GetCellType(id_cell);
+      if        (type_cell == VTK_TETRA) {
+        num_faces = 4;
+      } else if (type_cell == VTK_WEDGE) {
+        num_faces = 5;
+      } else if (type_cell == VTK_PYRAMID) {
+        num_faces = 5;
+      } else if (type_cell == VTK_HEXAHEDRON) {
+        num_faces = 6;
+      } else if (type_cell == VTK_POLYHEDRON) {
+        vtkSmartPointer<vtkIdList> stream = vtkSmartPointer<vtkIdList>::New();
+        grid->GetFaceStream(id_cell, stream);
+        num_faces = stream->GetId(0);
+      }
+      for (int i = 0; i < num_faces; ++i) {
+        QVector<vtkIdType> face;
+        getFaceOfCell(grid, id_cell, i, face);
+        for (int j = 0; j < face.size(); ++j) {
+          int n1 = _nodes[face[j]];
+          int n2 = _nodes[face[(j + 1) % face.size()]];
+          lists[n1].insertUnique(n2);
+          lists[n2].insertUnique(n1);
+        }
+      }
+    }
+  }
+  n2n.resize(nodes.size());
+  for (int i = 0; i < nodes.size(); ++i) {
+    egQSetOrder(lists[i]);
+    n2n[i].resize(lists[i].size());
+    std::copy(lists[i].begin(), lists[i].end(), n2n[i].begin());
   }
 }
 
@@ -625,11 +690,8 @@ bool EgVtkObject::isVolume(vtkIdType id_cell, vtkUnstructuredGrid *grid)
 
 bool EgVtkObject::isSurface(vtkIdType id_cell, vtkUnstructuredGrid *grid)
 {
-  bool isSurf = false;
-  if      (grid->GetCellType(id_cell) == VTK_TRIANGLE) isSurf = true;
-  else if (grid->GetCellType(id_cell) == VTK_QUAD)     isSurf = true;
-  else if (grid->GetCellType(id_cell) == VTK_POLYGON)  isSurf = true;
-  return isSurf;
+  int type_cell = egCellType(grid, id_cell);
+  return type_cell == VTK_TRIANGLE || type_cell == VTK_QUAD || type_cell == VTK_POLYGON;
 }
 
 void EgVtkObject::updateCellIndex(vtkUnstructuredGrid *grid)
@@ -721,11 +783,18 @@ void EgVtkObject::addToPolyData
 
 #define EGVTKOBJECT_COPYCELLDATA(FIELD,TYPE) \
 { \
-if (old_grid->GetCellData()->GetArray(FIELD)) { \
-EG_VTKDCC(TYPE, var1, old_grid, FIELD); \
-EG_VTKDCC(TYPE, var2, new_grid, FIELD); \
-var2->SetValue(newId, var1->GetValue(oldId)); \
-} \
+  static int eg_hint_old_ = -1; \
+  static int eg_hint_new_ = -1; \
+  vtkDataArray *eg_old_ = egGetDataArray(old_grid->GetCellData(), FIELD, eg_hint_old_); \
+  if (eg_old_) { \
+    vtkDataArray *eg_new_ = egGetDataArray(new_grid->GetCellData(), FIELD, eg_hint_new_); \
+    TYPE *var1 = vtkArrayDownCast<TYPE>(eg_old_); \
+    TYPE *var2 = eg_new_ ? vtkArrayDownCast<TYPE>(eg_new_) : NULL; \
+    if (!var1 || !var2) { \
+      EG_ERR_RETURN(QString("data array '") + FIELD + "' is missing in the target grid or has the wrong type"); \
+    } \
+    var2->SetValue(newId, var1->GetValue(oldId)); \
+  } \
 }
 
 void EgVtkObject::copyCellData
@@ -743,15 +812,68 @@ void EgVtkObject::copyCellData
   EGVTKOBJECT_COPYCELLDATA("cell_voldir", vtkIntArray);
   EGVTKOBJECT_COPYCELLDATA("cell_index",  vtkLongArray_t);
   EGVTKOBJECT_COPYCELLDATA("cell_subres", vtkDoubleArray);
+  EGVTKOBJECT_COPYCELLDATA("cell_layer_step", vtkIntArray);
+  EGVTKOBJECT_COPYCELLDATA("cell_layer_rim", vtkIntArray);
+}
+
+// the fields the per-element copies above handle, for the bulk copies
+static const char *eg_cell_data_fields[] = { "vtk_type", "cell_code", "cell_orgdir", "cell_curdir", "cell_voldir", "cell_index", "cell_subres", "cell_layer_step", "cell_layer_rim", NULL };
+static const char *eg_node_data_fields[] = { "node_status", "node_layer", "node_index", "node_specified_density", "node_meshdensity_desired", "node_layer_type", "node_feature_edges",
+                                             "node_type", "node_feature_entity", "node_pindex", "base_node_id", "layer_y0", "layer_height", "layer_s", "layer_n", "node_curvature_radius", "node_curvature_source", NULL };
+
+static void egCopyFields(vtkDataSetAttributes *old_data, vtkDataSetAttributes *new_data, const char **fields,
+                         vtkIdType old_start, vtkIdType new_start, vtkIdType num, vtkIdList *old_ids, vtkIdList *new_ids)
+{
+  for (const char **name = fields; *name; ++name) {
+    vtkDataArray *a_old = old_data->GetArray(*name);
+    if (a_old) {
+      vtkDataArray *a_new = new_data->GetArray(*name);
+      if (!a_new || a_new->GetDataType() != a_old->GetDataType()) {
+        EG_ERR_RETURN(QString("data array '") + *name + "' is missing in the target grid or has the wrong type");
+      }
+      if (old_ids) {
+        a_new->InsertTuples(new_ids, old_ids, a_old);
+      } else if (num > 0) {
+        a_new->InsertTuples(new_start, num, old_start, a_old);
+      }
+    }
+  }
+}
+
+void EgVtkObject::copyCellData(vtkUnstructuredGrid *old_grid, vtkIdType old_start, vtkUnstructuredGrid *new_grid, vtkIdType new_start, vtkIdType num)
+{
+  egCopyFields(old_grid->GetCellData(), new_grid->GetCellData(), eg_cell_data_fields, old_start, new_start, num, NULL, NULL);
+}
+
+void EgVtkObject::copyCellData(vtkUnstructuredGrid *old_grid, vtkIdList *old_ids, vtkUnstructuredGrid *new_grid, vtkIdList *new_ids)
+{
+  egCopyFields(old_grid->GetCellData(), new_grid->GetCellData(), eg_cell_data_fields, 0, 0, 0, old_ids, new_ids);
+}
+
+void EgVtkObject::copyNodeData(vtkUnstructuredGrid *old_grid, vtkIdType old_start, vtkUnstructuredGrid *new_grid, vtkIdType new_start, vtkIdType num)
+{
+  egCopyFields(old_grid->GetPointData(), new_grid->GetPointData(), eg_node_data_fields, old_start, new_start, num, NULL, NULL);
+}
+
+void EgVtkObject::copyNodeData(vtkUnstructuredGrid *old_grid, vtkIdList *old_ids, vtkUnstructuredGrid *new_grid, vtkIdList *new_ids)
+{
+  egCopyFields(old_grid->GetPointData(), new_grid->GetPointData(), eg_node_data_fields, 0, 0, 0, old_ids, new_ids);
 }
 
 #define EGVTKOBJECT_COPYNODEDATA(FIELD,TYPE) \
 { \
-if (old_grid->GetPointData()->GetArray(FIELD)) { \
-EG_VTKDCN(TYPE, var1, old_grid, FIELD); \
-EG_VTKDCN(TYPE, var2, new_grid, FIELD); \
-var2->SetValue(newId, var1->GetValue(oldId)); \
-} \
+  static int eg_hint_old_ = -1; \
+  static int eg_hint_new_ = -1; \
+  vtkDataArray *eg_old_ = egGetDataArray(old_grid->GetPointData(), FIELD, eg_hint_old_); \
+  if (eg_old_) { \
+    vtkDataArray *eg_new_ = egGetDataArray(new_grid->GetPointData(), FIELD, eg_hint_new_); \
+    TYPE *var1 = vtkArrayDownCast<TYPE>(eg_old_); \
+    TYPE *var2 = eg_new_ ? vtkArrayDownCast<TYPE>(eg_new_) : NULL; \
+    if (!var1 || !var2) { \
+      EG_ERR_RETURN(QString("data array '") + FIELD + "' is missing in the target grid or has the wrong type"); \
+    } \
+    var2->SetValue(newId, var1->GetValue(oldId)); \
+  } \
 }
 
 void EgVtkObject::copyNodeData
@@ -767,9 +889,17 @@ void EgVtkObject::copyNodeData
   EGVTKOBJECT_COPYNODEDATA("node_index", vtkLongArray_t);
   EGVTKOBJECT_COPYNODEDATA("node_specified_density", vtkIntArray);
   EGVTKOBJECT_COPYNODEDATA("node_meshdensity_desired",  vtkDoubleArray);
+  EGVTKOBJECT_COPYNODEDATA("node_curvature_radius",  vtkDoubleArray);
+  EGVTKOBJECT_COPYNODEDATA("node_curvature_source",  vtkIntArray);
   //EGVTKOBJECT_COPYNODEDATA("node_meshdensity_current",  vtkDoubleArray);
   EGVTKOBJECT_COPYNODEDATA("node_type",  vtkCharArray_t);
+  EGVTKOBJECT_COPYNODEDATA("node_feature_entity", vtkIntArray);
   EGVTKOBJECT_COPYNODEDATA("node_pindex", vtkLongArray_t);
+  EGVTKOBJECT_COPYNODEDATA("base_node_id", vtkLongArray_t);
+  EGVTKOBJECT_COPYNODEDATA("layer_y0", vtkDoubleArray);
+  EGVTKOBJECT_COPYNODEDATA("layer_height", vtkDoubleArray);
+  EGVTKOBJECT_COPYNODEDATA("layer_s", vtkDoubleArray);
+  EGVTKOBJECT_COPYNODEDATA("layer_n", vtkIntArray);
 }
 
 #define EGVTKOBJECT_CREATECELLFIELD(FIELD,TYPE,OW) \
@@ -778,13 +908,13 @@ if (!grid->GetCellData()->GetArray(FIELD)) { \
   var->SetName(FIELD); \
   var->SetNumberOfValues(Ncells); \
   grid->GetCellData()->AddArray(var); \
-  for (int i = 0; i < grid->GetNumberOfCells(); ++i) { \
+  for (vtkIdType i = 0; i < Ncells; ++i) { /* the grid holds no cells yet right after allocateGrid: zero the allocated count, not GetNumberOfCells() (2026-10-22) */ \
     var->SetValue(i,0); \
   } \
 } else if (OW) { \
   EG_VTKDCC(TYPE, var, grid, FIELD); \
   var->SetNumberOfValues(Ncells); \
-  for (int i = 0; i < grid->GetNumberOfCells(); ++i) { \
+  for (vtkIdType i = 0; i < Ncells; ++i) { /* the grid holds no cells yet right after allocateGrid: zero the allocated count, not GetNumberOfCells() (2026-10-22) */ \
     var->SetValue(i,0); \
   } \
 }
@@ -795,13 +925,13 @@ if (!grid->GetPointData()->GetArray(FIELD)) { \
   var->SetName(FIELD); \
   var->SetNumberOfValues(Nnodes); \
   grid->GetPointData()->AddArray(var); \
-  for (int i = 0; i < grid->GetNumberOfPoints(); ++i) { \
+  for (vtkIdType i = 0; i < Nnodes; ++i) { \
     var->SetValue(i,0); \
   } \
 } else if (OW) { \
   EG_VTKDCN(TYPE, var, grid, FIELD); \
   var->SetNumberOfValues(Nnodes); \
-  for (int i = 0; i < grid->GetNumberOfPoints(); ++i) { \
+  for (vtkIdType i = 0; i < Nnodes; ++i) { \
     var->SetValue(i,0); \
   } \
 }
@@ -828,6 +958,8 @@ void EgVtkObject::createBasicCellFields(vtkUnstructuredGrid *grid, vtkIdType Nce
   EGVTKOBJECT_CREATECELLFIELD("cell_voldir",       vtkIntArray, overwrite); // volume orientation -- only valid for a single (i.e. the current) volume
   EGVTKOBJECT_CREATECELLFIELD("cell_mesh_quality", vtkDoubleArray, overwrite); // generic field to store different quality measures
   EGVTKOBJECT_CREATECELLFIELD("cell_subres",       vtkDoubleArray, overwrite); // mesh size for sub-cell resolution (DrNUM)
+  EGVTKOBJECT_CREATECELLFIELD("cell_layer_step",   vtkIntArray, overwrite);    // 1 = a pyramid or tetrahedron of the prism layer closing a step between columns of different layer counts (DivideShellLayer); the dualiser continues its column split along them
+  EGVTKOBJECT_CREATECELLFIELD("cell_layer_rim",    vtkIntArray, overwrite);    // 1 = a side face of the prism layer where it ends on a patch without a layer (TerminateShellLayer): it belongs to the layer, not to the fill
 }
 
 void EgVtkObject::createBasicNodeFields(vtkUnstructuredGrid *grid, vtkIdType Nnodes, bool overwrite)
@@ -837,16 +969,35 @@ void EgVtkObject::createBasicNodeFields(vtkUnstructuredGrid *grid, vtkIdType Nno
   EGVTKOBJECT_CREATENODEFIELD("node_index",                vtkLongArray_t, overwrite);
   EGVTKOBJECT_CREATENODEFIELD("node_specified_density",    vtkIntArray,    overwrite); //density index from table
   EGVTKOBJECT_CREATENODEFIELD("node_meshdensity_desired",  vtkDoubleArray, overwrite); //what we want
+  EGVTKOBJECT_CREATENODEFIELD("node_curvature_radius",    vtkDoubleArray, overwrite); // the radius the "nodes per quarter circle" rule used at the node (UpdateDesiredMeshDensity)
+  EGVTKOBJECT_CREATENODEFIELD("node_curvature_source",    vtkIntArray,    overwrite); // where node_curvature_radius came from: 0 facet value, 1 normal fit, 2 line fit, 3 budget exhausted, 4 flat facet, 5 corner (UpdateDesiredMeshDensity)
   EGVTKOBJECT_CREATENODEFIELD("node_type",                 vtkCharArray_t,   overwrite); //node type
-  EGVTKOBJECT_CREATENODEFIELD("node_type_counter",         vtkIntArray,    overwrite); // counter field to delay node type demotion
+  EGVTKOBJECT_CREATENODEFIELD("node_type_counter",         vtkIntArray,    overwrite);
+  EGVTKOBJECT_CREATENODEFIELD("node_layer_type",           vtkIntArray,    overwrite); // the layer's classification: 0 none, 1 normal, 2 edge, 3 corner
+  EGVTKOBJECT_CREATENODEFIELD("node_feature_edges",        vtkIntArray,    overwrite); // feature edges at the node (layer feature angle)
+  // reference into the FeatureTree of the background geometry; entity ids start at 1, so the
+  // zero-fill of the macro means "no entity" and a node created by a path which does not set
+  // it is detectable rather than claiming entity 0
+  EGVTKOBJECT_CREATENODEFIELD("node_feature_entity",       vtkIntArray,    overwrite); // counter field to delay node type demotion
   EGVTKOBJECT_CREATENODEFIELD("node_pindex",               vtkLongArray_t, overwrite);
   EGVTKOBJECT_CREATENODEFIELD("node_mesh_quality",         vtkDoubleArray, overwrite); // generic field to store different quality measures
+  EGVTKOBJECT_CREATENODEFIELD("base_node_id",              vtkLongArray_t, overwrite); // wall node index for extruded BL nodes (debug)
+  // the layer spacing per wall node (VolumeMesher::layerFields): y0, s and N from the layer rules and the layer
+  // thickness the shell takes as its height field; in the lists so that they follow the nodes through every copy
+  // and split (an array outside the lists is left stale by allocateGrid, 2026-10-21)
+  EGVTKOBJECT_CREATENODEFIELD("layer_y0",                  vtkDoubleArray, overwrite);
+  EGVTKOBJECT_CREATENODEFIELD("layer_height",              vtkDoubleArray, overwrite);
+  EGVTKOBJECT_CREATENODEFIELD("layer_s",                   vtkDoubleArray, overwrite);
+  EGVTKOBJECT_CREATENODEFIELD("layer_n",                   vtkIntArray,    overwrite);
 }
 
 void EgVtkObject::allocateGrid(vtkUnstructuredGrid *grid, vtkIdType Ncells, vtkIdType Nnodes, bool create_fields)
 {
   grid->Reset();
   EG_VTKSP(vtkPoints, points);
+  // TetGen and the geometry operations use doubles. Rounding their coordinates
+  // to vtkPoints' default float storage can collapse or invert valid cells.
+  points->SetDataTypeToDouble();
   points->SetNumberOfPoints(Nnodes);
   grid->SetPoints(points);
   grid->Allocate(Ncells,max(vtkIdType(1),Ncells/10));
@@ -916,9 +1067,9 @@ void EgVtkObject::makeCopy(vtkUnstructuredGrid *src, vtkUnstructuredGrid *dst, b
     vec3_t x;
     src->GetPoints()->GetPoint(id_node, x.data());
     dst->GetPoints()->SetPoint(id_node, x.data());
-    if (copy_data) {
-      copyNodeData(src, id_node, dst, id_node);
-    }
+  }
+  if (copy_data) {
+    copyNodeData(src, 0, dst, 0, src->GetNumberOfPoints());
   }
   for (vtkIdType id_cell = 0; id_cell < src->GetNumberOfCells(); ++id_cell) {
     vtkIdType id_new_cell = copyCell(src, id_cell, dst);
@@ -938,9 +1089,6 @@ void EgVtkObject::makeCopy(vtkUnstructuredGrid *src, vtkUnstructuredGrid *dst, b
       cerr << "break" << endl;
     }
     */
-    if (copy_data) {
-      copyCellData(src, id_cell, dst, id_new_cell);
-    }
   }
   /*
   if (!dbg) return;
@@ -976,6 +1124,9 @@ void EgVtkObject::makeCopy(vtkUnstructuredGrid *src, vtkUnstructuredGrid *dst, b
     cerr << "break" << endl;
   }
   */
+  if (copy_data) {
+    copyCellData(src, 0, dst, 0, src->GetNumberOfCells());   // the new cell ids equal the old ones
+  }
 }
 
 void EgVtkObject::makeCopyNoAlloc(vtkUnstructuredGrid *src, vtkUnstructuredGrid *dst)
@@ -984,15 +1135,21 @@ void EgVtkObject::makeCopyNoAlloc(vtkUnstructuredGrid *src, vtkUnstructuredGrid 
     vec3_t x;
     src->GetPoints()->GetPoint(id_node, x.data());
     dst->GetPoints()->SetPoint(id_node, x.data());
-    copyNodeData(src, id_node, dst, id_node);
   }
+  copyNodeData(src, 0, dst, 0, src->GetNumberOfPoints());
   for (vtkIdType id_cell = 0; id_cell < src->GetNumberOfCells(); ++id_cell) {
-    vtkSmartPointer<vtkIdList> stream = vtkSmartPointer<vtkIdList>::New();
-    src->GetFaceStream(id_cell, stream);
-    auto type_cell = src->GetCellType(id_cell);
-    vtkIdType id_new_cell = dst->InsertNextCell(type_cell, stream);
-    copyCellData(src, id_cell, dst, id_new_cell);
+    vtkIdType cell_type = src->GetCellType(id_cell);
+    vtkIdType id_new_cell;
+    if (cell_type == VTK_POLYHEDRON) {
+      vtkSmartPointer<vtkIdList> stream = vtkSmartPointer<vtkIdList>::New();
+      src->GetFaceStream(id_cell, stream);
+      id_new_cell = dst->InsertNextCell(cell_type, stream);
+    } else {
+      EG_GET_CELL(id_cell, src);
+      id_new_cell = dst->InsertNextCell(cell_type, num_pts, pts);
+    }
   }
+  copyCellData(src, 0, dst, 0, src->GetNumberOfCells());   // the new cell ids equal the old ones
 }
 
 void EgVtkObject::reorientateFace(vtkUnstructuredGrid *grid, vtkIdType id_face)
@@ -1009,6 +1166,36 @@ void EgVtkObject::reorientateFace(vtkUnstructuredGrid *grid, vtkIdType id_face)
     cell_curdir->SetValue(id_face, 0);
   }
   grid->ReplaceCell(id_face, num_pts, new_pts.data());
+}
+
+void EgVtkObject::surfaceVolumeAndOpenness(vtkUnstructuredGrid *grid, double &volume, double &openness)
+{
+  volume = 0;
+  vec3_t area_sum(0, 0, 0);
+  double area_total = 0;
+  for (vtkIdType id_cell = 0; id_cell < grid->GetNumberOfCells(); ++id_cell) {
+    if (!isSurface(id_cell, grid)) {
+      continue;
+    }
+    EG_GET_CELL(id_cell, grid);
+    QVector<vec3_t> x(num_pts);
+    vec3_t xc(0, 0, 0);
+    for (int i = 0; i < num_pts; ++i) {
+      grid->GetPoint(pts[i], x[i].data());
+      xc += x[i];
+    }
+    xc *= 1.0/num_pts;
+    vec3_t A(0, 0, 0);   // area vector by the right-hand rule (fan around the centre)
+    for (int i = 0; i < num_pts; ++i) {
+      vec3_t u = x[i] - xc;
+      vec3_t v = x[(i + 1) % num_pts] - xc;
+      A += 0.5*u.cross(v);
+    }
+    volume     += (xc*A)/3.0;
+    area_sum   += A;
+    area_total += A.abs();
+  }
+  openness = (area_total > 0) ? area_sum.abs()/area_total : 1.0;
 }
 
 void EgVtkObject::resetOrientation(vtkUnstructuredGrid *grid)
@@ -1360,6 +1547,7 @@ bool EgVtkObject::saveGrid(vtkUnstructuredGrid* a_grid, QString file_name)
 {
   file_name += ".vtu";
   addVtkTypeInfo(a_grid);
+  addCellQualityInfo(a_grid);
   createIndices(a_grid);
   EG_VTKSP(vtkXMLUnstructuredGridWriter,vtu);
   vtu->SetFileName(qPrintable(file_name));
@@ -1385,6 +1573,215 @@ void EgVtkObject::addVtkTypeInfo(vtkUnstructuredGrid* a_grid)
     //cell_VA->SetValue(cellId, GeometryTools::cellVA(a_grid, cellId, true));
   }
   a_grid->GetCellData()->AddArray(vtk_type);
+}
+
+void EgVtkObject::addCellQualityInfo(vtkUnstructuredGrid* a_grid)
+{
+  EG_VTKSP(vtkDoubleArray, volume);
+  EG_VTKSP(vtkDoubleArray, edge_max);
+  EG_VTKSP(vtkDoubleArray, edge_min);
+  EG_VTKSP(vtkDoubleArray, tri_max);
+  EG_VTKSP(vtkDoubleArray, tri_min);
+  EG_VTKSP(vtkDoubleArray, pyr_min);
+  EG_VTKSP(vtkDoubleArray, jac_min);
+  volume->SetName("cell_volume");
+  edge_max->SetName("cell_edge_max");
+  edge_min->SetName("cell_edge_min");
+  tri_max->SetName("cell_tri_angle_max");
+  tri_min->SetName("cell_tri_angle_min");
+  pyr_min->SetName("cell_face_pyramid_min");
+  jac_min->SetName("cell_jacobian_min");
+  vtkIdType n_cells = a_grid->GetNumberOfCells();
+  volume->SetNumberOfValues(n_cells);
+  edge_max->SetNumberOfValues(n_cells);
+  edge_min->SetNumberOfValues(n_cells);
+  tri_max->SetNumberOfValues(n_cells);
+  tri_min->SetNumberOfValues(n_cells);
+  pyr_min->SetNumberOfValues(n_cells);
+  jac_min->SetNumberOfValues(n_cells);
+  //
+  // Two signed measures which show an inverted cell where the volume does not (a folded prism keeps a positive
+  // volume from the decomposition about its centre -- ConcaveConvexKnife S1, 2026-10-16: 6.45e-7 on the prism
+  // whose top triangle had flipped):
+  //  cell_face_pyramid_min -- checkMesh's face pyramids: the volume of the pyramid from each face to the cell
+  //                           centre (OpenFOAM's estimate of the centre), as a fraction of the cell's volume,
+  //                           the smallest of them; negative = the centre lies outside that face = inverted
+  //  cell_jacobian_min     -- the scaled Jacobian at the corners (the triple product of the three edges at a
+  //                           corner over the product of their lengths, VTK's orientation), the smallest;
+  //                           negative = a folded corner; tets, wedges, pyramids (base corners), hexahedra
+  // VTK's faces of its linear 3D cells have outward normals.
+  //
+  auto point = [&](vtkIdType id) { vec3_t x; a_grid->GetPoint(id, x.data()); return x; };
+  auto scaled_triple = [](const vec3_t &e1, const vec3_t &e2, const vec3_t &e3) -> double {
+    double l = e1.abs()*e2.abs()*e3.abs();
+    if (l < 1e-300) return 0.0;
+    vec3_t c = e2.cross(e3);
+    return (e1*c)/l;
+  };
+  auto face_pyramid_min = [&](vtkGenericCell *cell) -> double {
+    int n_faces = cell->GetNumberOfFaces();
+    if (n_faces < 4) return 1.0;
+    std::vector<vec3_t> fc(n_faces), fn(n_faces);   // face centres (OpenFOAM: the area-weighted fan about the mean) and area vectors
+    vec3_t c_est(0,0,0);
+    for (int i = 0; i < n_faces; ++i) {
+      vtkCell *face = cell->GetFace(i);
+      int n = face->GetNumberOfPoints();
+      vec3_t mean(0,0,0);
+      for (int j = 0; j < n; ++j) mean += point(face->GetPointId(j));
+      mean *= 1.0/n;
+      vec3_t sum_n(0,0,0), sum_ac(0,0,0);
+      double sum_a = 0;
+      for (int j = 0; j < n; ++j) {
+        vec3_t p1 = point(face->GetPointId(j)), p2 = point(face->GetPointId((j + 1) % n));
+        vec3_t u1 = p1 - mean, u2 = p2 - mean;
+        vec3_t nf = 0.5*u1.cross(u2);
+        double a = nf.abs();
+        sum_n += nf;
+        sum_a += a;
+        sum_ac += a*((1.0/3.0)*(p1 + p2 + mean));
+      }
+      fn[i] = sum_n;
+      fc[i] = (sum_a > 1e-300) ? (1.0/sum_a)*sum_ac : mean;
+      c_est += fc[i];
+    }
+    c_est *= 1.0/n_faces;
+    vec3_t c_vol(0,0,0);
+    double v3 = 0;
+    for (int i = 0; i < n_faces; ++i) {
+      double pyr3 = fn[i]*(fc[i] - c_est);
+      c_vol += pyr3*((3.0/4.0)*fc[i] + (1.0/4.0)*c_est);
+      v3 += pyr3;
+    }
+    vec3_t cc = (fabs(v3) > 1e-300) ? (1.0/v3)*c_vol : c_est;
+    double v3_total = 0, pyr3_min = EG_LARGE_REAL;
+    for (int i = 0; i < n_faces; ++i) {
+      double pyr3 = fn[i]*(fc[i] - cc);
+      v3_total += pyr3;
+      pyr3_min = std::min(pyr3_min, pyr3);
+    }
+    if (cell->GetCellType() == VTK_POLYHEDRON && v3_total < 0) {   // enGrid's polyhedra are not guaranteed outward: take the orientation of the whole
+      v3_total = -v3_total;
+      pyr3_min = EG_LARGE_REAL;
+      for (int i = 0; i < n_faces; ++i) pyr3_min = std::min(pyr3_min, -(fn[i]*(fc[i] - cc)));
+    }
+    if (fabs(v3_total) < 1e-300) return (pyr3_min < 0) ? -1.0 : 0.0;
+    return pyr3_min/fabs(v3_total);
+  };
+  auto jacobian_min = [&](vtkGenericCell *cell) -> double {
+    int type = cell->GetCellType();
+    vtkIdType *ids = cell->GetPointIds()->GetPointer(0);
+    double j_min = 1.0;
+    if (type == VTK_TETRA) {
+      vec3_t p[4];
+      for (int i = 0; i < 4; ++i) p[i] = point(ids[i]);
+      // the base (0,1,2) has its normal toward 3: positive for a sound cell, the same sign at every corner
+      double j = scaled_triple(p[1] - p[0], p[2] - p[0], p[3] - p[0]);
+      j_min = std::min(j_min, j);
+      j_min = std::min(j_min, scaled_triple(p[2] - p[1], p[0] - p[1], p[3] - p[1]));
+      j_min = std::min(j_min, scaled_triple(p[0] - p[2], p[1] - p[2], p[3] - p[2]));
+      j_min = std::min(j_min, scaled_triple(p[1] - p[3], p[0] - p[3], p[2] - p[3]));
+    } else if (type == VTK_WEDGE) {
+      vec3_t p[6];
+      for (int i = 0; i < 6; ++i) p[i] = point(ids[i]);
+      // the base (0,1,2) has its normal away from (3,4,5): the triple product with the column is negative for a sound cell
+      for (int k = 0; k < 3; ++k) {
+        int k1 = (k + 1) % 3, k2 = (k + 2) % 3;
+        j_min = std::min(j_min, -scaled_triple(p[k1] - p[k], p[k2] - p[k], p[k + 3] - p[k]));
+        j_min = std::min(j_min,  scaled_triple(p[k1 + 3] - p[k + 3], p[k2 + 3] - p[k + 3], p[k] - p[k + 3]));
+      }
+    } else if (type == VTK_PYRAMID) {
+      vec3_t p[5];
+      for (int i = 0; i < 5; ++i) p[i] = point(ids[i]);
+      // the base (0,1,2,3) has its normal toward the apex
+      for (int k = 0; k < 4; ++k) {
+        j_min = std::min(j_min, scaled_triple(p[(k + 1) % 4] - p[k], p[(k + 3) % 4] - p[k], p[4] - p[k]));
+      }
+    } else if (type == VTK_HEXAHEDRON) {
+      vec3_t p[8];
+      for (int i = 0; i < 8; ++i) p[i] = point(ids[i]);
+      // the bottom (0,1,2,3) has its normal toward the top (4,5,6,7)
+      for (int k = 0; k < 4; ++k) {
+        int k1 = (k + 1) % 4, k3 = (k + 3) % 4;
+        j_min = std::min(j_min,  scaled_triple(p[k1] - p[k], p[k3] - p[k], p[k + 4] - p[k]));
+        j_min = std::min(j_min, -scaled_triple(p[k1 + 4] - p[k + 4], p[k3 + 4] - p[k + 4], p[k] - p[k + 4]));
+      }
+    }
+    return j_min;
+  };
+  // the three angles of a triangle, degrees
+  auto tri_angles = [&](vtkIdType a, vtkIdType b, vtkIdType c, double &lo, double &hi) {
+    vec3_t x[3];
+    a_grid->GetPoint(a, x[0].data());
+    a_grid->GetPoint(b, x[1].data());
+    a_grid->GetPoint(c, x[2].data());
+    for (int i = 0; i < 3; ++i) {
+      vec3_t u = x[(i + 1) % 3] - x[i], v = x[(i + 2) % 3] - x[i];
+      double alpha = GeometryTools::rad2deg(GeometryTools::angle(u, v));
+      lo = std::min(lo, alpha);
+      hi = std::max(hi, alpha);
+    }
+  };
+  EG_VTKSP(vtkGenericCell, cell);
+  for (vtkIdType id_cell = 0; id_cell < n_cells; ++id_cell) {
+    a_grid->GetCell(id_cell, cell);
+    double l_max = 0, l_min = EG_LARGE_REAL;
+    for (int i = 0; i < cell->GetNumberOfEdges(); ++i) {
+      vtkCell *edge = cell->GetEdge(i);
+      if (edge->GetNumberOfPoints() < 2) continue;
+      vec3_t x1, x2;
+      a_grid->GetPoint(edge->GetPointId(0), x1.data());
+      a_grid->GetPoint(edge->GetPointId(edge->GetNumberOfPoints() - 1), x2.data());
+      double l = (x1 - x2).abs();
+      l_max = std::max(l_max, l);
+      l_min = std::min(l_min, l);
+    }
+    if (l_min > l_max) l_min = 0;
+    double v = GeometryTools::cellVA(a_grid, id_cell, true);
+    if (a_grid->GetCellType(id_cell) == VTK_POLYHEDRON) {
+      // the divergence theorem over the faces, each face a fan about its first node
+      v = 0;
+      for (int i = 0; i < cell->GetNumberOfFaces(); ++i) {
+        vtkCell *face = cell->GetFace(i);
+        vec3_t x0;
+        a_grid->GetPoint(face->GetPointId(0), x0.data());
+        for (int j = 1; j + 1 < face->GetNumberOfPoints(); ++j) {
+          vec3_t x1, x2;
+          a_grid->GetPoint(face->GetPointId(j), x1.data());
+          a_grid->GetPoint(face->GetPointId(j + 1), x2.data());
+          v += (x0*(x1.cross(x2)))/6.0;
+        }
+      }
+      v = fabs(v);
+    }
+    volume->SetValue(id_cell, v);
+    edge_max->SetValue(id_cell, l_max);
+    edge_min->SetValue(id_cell, l_min);
+    double a_lo = 0, a_hi = 0;
+    if (a_grid->GetCellType(id_cell) == VTK_WEDGE) {
+      a_lo = 180; a_hi = 0;
+      tri_angles(cell->GetPointId(0), cell->GetPointId(1), cell->GetPointId(2), a_lo, a_hi);
+      tri_angles(cell->GetPointId(3), cell->GetPointId(4), cell->GetPointId(5), a_lo, a_hi);
+    } else if (a_grid->GetCellType(id_cell) == VTK_TRIANGLE) {
+      a_lo = 180; a_hi = 0;
+      tri_angles(cell->GetPointId(0), cell->GetPointId(1), cell->GetPointId(2), a_lo, a_hi);
+    }
+    tri_max->SetValue(id_cell, a_hi);
+    tri_min->SetValue(id_cell, a_lo);
+    if (cell->GetCellDimension() == 3) {
+      pyr_min->SetValue(id_cell, face_pyramid_min(cell));
+      jac_min->SetValue(id_cell, jacobian_min(cell));
+    } else {
+      pyr_min->SetValue(id_cell, 1.0);
+      jac_min->SetValue(id_cell, 1.0);
+    }
+  }
+  a_grid->GetCellData()->AddArray(volume);
+  a_grid->GetCellData()->AddArray(edge_max);
+  a_grid->GetCellData()->AddArray(edge_min);
+  a_grid->GetCellData()->AddArray(tri_max);
+  a_grid->GetCellData()->AddArray(tri_min);
+  a_grid->GetCellData()->AddArray(pyr_min);
+  a_grid->GetCellData()->AddArray(jac_min);
 }
 
 vtkIdType EgVtkObject::addGrid(vtkUnstructuredGrid *main_grid, vtkUnstructuredGrid *grid_to_add, vtkIdType offset)
@@ -1427,24 +1824,18 @@ QSet<int> EgVtkObject::getAllBoundaryCodes(vtkUnstructuredGrid *grid)
 
 bool EgVtkObject::cellContainsNode(vtkUnstructuredGrid *grid, vtkIdType id_cell, vtkIdType id_node)
 {
-  /*
-  vtkIdType num_pts, *pts;
-  grid->GetCellPoints(id_cell, num_pts, pts);
+  if (grid->GetCellType(id_cell) == VTK_POLYHEDRON) {
+    QVector<vtkIdType> pts;
+    getPointsOfCell(grid, id_cell, pts);
+    return pts.contains(id_node);
+  }
+  EG_GET_CELL(id_cell, grid);
   for (int i = 0; i < num_pts; ++i) {
     if (pts[i] == id_node) {
       return true;
     }
   }
   return false;
-  */
-
-  QVector<vtkIdType> pts;
-  getPointsOfCell(grid, id_cell, pts);
-  if (pts.contains(id_node)) {
-    return true;
-  }
-  return false;
-
 }
 
 void EgVtkObject::createPolyDataC2C(vtkPolyData *poly_data, QVector<QVector<vtkIdType> > &c2c)

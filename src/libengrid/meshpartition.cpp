@@ -375,6 +375,59 @@ double MeshPartition::getSmallestEdgeLength() const
   return L;
 }
 
+void MeshPartition::updateSwappedEdge(vtkIdType a, vtkIdType b, vtkIdType p1, vtkIdType p2, vtkIdType id_cell1, vtkIdType id_cell2)
+{
+  if (m_TrackGrid) {
+    return;   // a tracked partition rebuilds on its own
+  }
+  bool n2c_valid = (m_N2CStamp == m_LNodesStamp) && (m_LNodesStamp == m_NodesStamp) && (m_NodesStamp == m_CellsStamp);
+  bool n2n_valid = (m_N2NStamp == m_LNodesStamp) && (m_LNodesStamp == m_NodesStamp) && (m_NodesStamp == m_CellsStamp);
+  if (!n2c_valid && !n2n_valid) {
+    return;
+  }
+  int la  = m_LNodes[a];
+  int lb  = m_LNodes[b];
+  int lp1 = m_LNodes[p1];
+  int lp2 = m_LNodes[p2];
+  if (la < 0 || lb < 0 || lp1 < 0 || lp2 < 0) {
+    EG_BUG;
+  }
+  if (n2c_valid) {
+    // the entries hold local cell indices; find the two cells through the nodes which lose them
+    int lc1 = -1;
+    int lc2 = -1;
+    for (int i = 0; i < m_N2C[lp2].size(); ++i) {
+      if (m_Cells[m_N2C[lp2][i]] == id_cell1) {
+        lc1 = m_N2C[lp2][i];
+        m_N2C[lp2].remove(i);
+        break;
+      }
+    }
+    for (int i = 0; i < m_N2C[lp1].size(); ++i) {
+      if (m_Cells[m_N2C[lp1][i]] == id_cell2) {
+        lc2 = m_N2C[lp1][i];
+        m_N2C[lp1].remove(i);
+        break;
+      }
+    }
+    if (lc1 < 0 || lc2 < 0) {
+      EG_BUG;
+    }
+    m_N2C[lb].append(lc1);
+    m_N2C[la].append(lc2);
+  }
+  if (n2n_valid) {
+    m_N2N[lp1].removeOne(lp2);
+    m_N2N[lp2].removeOne(lp1);
+    if (!m_N2N[la].contains(lb)) {
+      m_N2N[la].append(lb);
+    }
+    if (!m_N2N[lb].contains(la)) {
+      m_N2N[lb].append(la);
+    }
+  }
+}
+
 bool MeshPartition::hasNeighNode(vtkIdType id_node, vtkIdType id_neigh)
 {
   for (int i = 0; i < n2nGSize(id_node); ++i) {
@@ -389,21 +442,22 @@ void MeshPartition::createNodeToBC()
 {
   EG_VTKDCC(vtkIntArray, cell_code,   m_Grid, "cell_code");
   m_N2BC.resize(m_Nodes.size());
+  EgSmallVector<int, 8> bcs;
   for (int i_node = 0; i_node < m_Nodes.size(); ++i_node) {
-    QSet<int> bcs;
+    bcs.clear();
     for (int j = 0; j < n2cLSize(i_node); ++j) {
       vtkIdType id_cell = n2cLG(i_node, j);
       if (isSurface(id_cell, m_Grid)) {
-        int bc = cell_code->GetValue(n2cLG(i_node, j));
+        int bc = cell_code->GetValue(id_cell);
         if (bc != 0) {
-          bcs.insert(cell_code->GetValue(n2cLG(i_node, j)));
+          bcs.insertUnique(bc);
         }
       }
     }
+    egQSetOrder(bcs);   // the order of the former QSet<int>
     m_N2BC[i_node].resize(bcs.size());
-    int i = 0;
-    foreach (int bc, bcs) {
-      m_N2BC[i_node][i++] = bc;
+    for (int i = 0; i < bcs.size(); ++i) {
+      m_N2BC[i_node][i] = bcs[i];
     }
   }
 }
@@ -431,8 +485,10 @@ vtkIdType MeshPartition::getVolumeCell(vtkIdType id_face)
 vec3_t MeshPartition::globalNormal(vtkIdType id_node)
 {
   vec3_t normal(0,0,0);
-  for (int i = 0; i < n2cGSize(id_node); ++i) {
-    vtkIdType id_cell = n2cGG(id_node, i);
+  checkN2C();   // once; the accessors would re-check per call (with the grid's MTime for a tracked grid)
+  const QVector<int> &n2c = m_N2C.at(m_LNodes.at(id_node));
+  for (int i = 0; i < n2c.size(); ++i) {
+    vtkIdType id_cell = m_Cells.at(n2c.at(i));
     if (isSurface(id_cell, m_Grid)) {
       EG_GET_CELL(id_cell, m_Grid);
       vec3_t a, b, c;
@@ -496,8 +552,10 @@ void MeshPartition::computeMinAndMaxSurfaceStencilEdgeLengths(vtkIdType id_node,
 {
   l_min = 1e99;
   l_max = 0;
-  for (int i = 0; i < n2cGSize(id_node); ++i) {
-    vtkIdType id_cell = n2cGG(id_node, i);
+  checkN2C();
+  const QVector<int> &n2c = m_N2C.at(m_LNodes.at(id_node));
+  for (int i = 0; i < n2c.size(); ++i) {
+    vtkIdType id_cell = m_Cells.at(n2c.at(i));
     if (isSurface(id_cell, m_Grid)) {
       EG_GET_CELL(id_cell, m_Grid);
       vec3_t x1, x2;
@@ -605,7 +663,7 @@ void MeshPartition::getCommonNodes(vtkIdType id_cell1, vtkIdType id_cell2, QVect
   }
   nodes1.intersect(nodes2);
   common_nodes.resize(nodes1.size());
-  qCopy(nodes1.begin(), nodes1.end(), common_nodes.begin());
+  std::copy(nodes1.begin(), nodes1.end(), common_nodes.begin());
 }
 
 bool MeshPartition::isFeatureEdge(vtkIdType id_node1, vtkIdType id_node2, double feature_angle)

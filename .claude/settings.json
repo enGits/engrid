@@ -1,0 +1,13 @@
+{
+  "permissions": {
+    "allow": [
+      "Read",
+      "Edit",
+      "Bash(*)",
+      "WebSearch",
+      "WebFetch(domain:vtk.org)",
+      "WebFetch(domain:graphics.stanford.edu)",
+      "WebFetch(domain:people.eecs.berkeley.edu)"
+    ]
+  }
+}

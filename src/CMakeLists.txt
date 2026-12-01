@@ -20,134 +20,147 @@
 # ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 
 
-cmake_minimum_required(VERSION 3.0.2)
+cmake_minimum_required(VERSION 3.24)
+# Manifest features must be selected before the vcpkg toolchain loads.
+option(ENGRID_USE_OPENVDB "Enable level-set offset/shell meshing" ON)
+option(ENGRID_USE_CGNS "Enable optional CGNS export" OFF)
+list(REMOVE_ITEM VCPKG_MANIFEST_FEATURES openvdb cgns)
+if(ENGRID_USE_OPENVDB)
+  list(APPEND VCPKG_MANIFEST_FEATURES openvdb)
+endif()
+if(ENGRID_USE_CGNS)
+  list(APPEND VCPKG_MANIFEST_FEATURES cgns)
+endif()
 
-# limit configuration types (must be done before project() statement)
-set(CMAKE_CONFIGURATION_TYPES "Debug;Release" CACHE STRING "limited config" FORCE)
-
-project(ENGRID)
-
-set(CMAKE_VERBOSE_MAKEFILE no)
-
-# export build setup for development environment
+project(ENGRID VERSION 2.0.0 LANGUAGES C CXX)
+include(CTest)
+include(GNUInstallDirs)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
-
-set(ENGRID_MAJOR_VERSION 2)
-set(ENGRID_MINOR_VERSION 0)
-set(ENGRID_PATCH_VERSION 0)
-set(ENGRID_VERSION ${ENGRID_MAJOR_VERSION}.${ENGRID_MINOR_VERSION}.${ENGRID_PATCH_VERSION})
-
-exec_program(
-    "git"
-    ${CMAKE_CURRENT_SOURCE_DIR}
-    ARGS "describe"
-    OUTPUT_VARIABLE GIT_SHA1)
-string(REGEX MATCH "-g.*$" GIT_SHA1 ${GIT_SHA1})
-string(REGEX REPLACE "[-g]" "" GIT_SHA1 ${GIT_SHA1} )
-add_definitions( -DGIT_SHA1="${GIT_SHA1}" )
-
-exec_program(
-    "git"
-    ${CMAKE_CURRENT_SOURCE_DIR}
-    ARGS "symbolic-ref --short HEAD"
-    OUTPUT_VARIABLE GIT_BRANCH)
-add_definitions( -DGIT_BRANCH="${GIT_BRANCH}" )
-
-if(NOT CMAKE_BUILD_TYPE)
-    set(CMAKE_BUILD_TYPE Release CACHE STRING "Choose the type of build." FORCE)
-    set_property(CACHE CMAKE_BUILD_TYPE PROPERTY STRINGS "Debug" "Release")
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+  set(CMAKE_BUILD_TYPE Release CACHE STRING "Build configuration" FORCE)
+endif()
+if(POLICY CMP0207)
+  cmake_policy(SET CMP0207 NEW)
 endif()
 
-if(WIN32)
-  FIND_PACKAGE(VTK REQUIRED NO_MODULE PATHS $ENV{HOME}/local $ENV{HOME}/local_new/lib/VTK HINTS ENV LD_LIBRARY_PATH)
-else(WIN32)
-  FIND_PACKAGE(VTK COMPONENTS
-    RenderingCore
-    ChartsCore
-    CommonExecutionModel
-    CommonTransforms
-    CommonColor
-    FiltersCore
-    FiltersGeneral
-    FiltersGeometry
-    FiltersSources
-    IOCore
-    IOGeometry
-    IOLegacy
-    IOPLY
-    IOXML
-    vtkGUISupportQt
-  REQUIRED NO_MODULE)
-endif(WIN32)
-
-if("${VTK_VERSION}" VERSION_LESS 6.0)
-  message("The VTK version installed on the current system is too old. EnGrid requires VTK 6.0 or higher.")
-endif()
-
-#if("${VTK_VERSION}" VERSION_LESS 6.1)
-
-if(NOT INITIAL_CONFIG)
-  set(INITIAL_CONFIG "..." CACHE INTERNAL "hidden flag...")
-  set(CMAKE_INSTALL_PREFIX $ENV{HOME}/local CACHE STRING "Install path prefix, prepended onto install directories." FORCE)
-endif()
-
-# include(${VTK_USE_FILE})
-# include_directories(${VTK_INCLUDE_DIRS})
-
-FIND_PACKAGE(CGAL REQUIRED)
-include(${CGAL_USE_FILE})
-#include_directories(${VTK_INCLUDE_DIRS})
-
-# Qt5
-find_package(Qt5 COMPONENTS Core Gui Widgets Network Xml REQUIRED)
-INCLUDE_DIRECTORIES(${Qt5Core_INCLUDE_DIRS})
-INCLUDE_DIRECTORIES(${Qt5Gui_INCLUDE_DIRS})
-INCLUDE_DIRECTORIES(${Qt5Widgets_INCLUDE_DIRS})
-INCLUDE_DIRECTORIES(${Qt5Network_INCLUDE_DIRS})
-INCLUDE_DIRECTORIES(${Qt5Xml_INCLUDE_DIRS})
-
-# set include directory, add src directories
-include_directories(${CMAKE_CURRENT_SOURCE_DIR}/tetgen)
-include_directories(${CMAKE_CURRENT_SOURCE_DIR}/libengrid)
-include_directories(${CMAKE_CURRENT_BINARY_DIR}/libengrid)
-include_directories(${CMAKE_CURRENT_SOURCE_DIR})
-include_directories(${CMAKE_CURRENT_BINARY_DIR})
-
-option(PROFILING "add -g for profiling even in RELEASE configuration?" OFF)
-
-#if (CMAKE_BUILD_TYPE MATCHES Release)
-if (${CMAKE_BUILD_TYPE} STREQUAL "Release")
-  add_definitions(-DNDEBUG)
-  add_definitions(-DQT_NO_DEBUG)
-  remove_definitions(-DQT_DEBUG)
-  if (PROFILING)
-    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -g")
+set(ENGRID_VERSION ${PROJECT_VERSION})
+set(ENGRID_MAJOR_VERSION ${PROJECT_VERSION_MAJOR})
+set(ENGRID_MINOR_VERSION ${PROJECT_VERSION_MINOR})
+set(ENGRID_PATCH_VERSION ${PROJECT_VERSION_PATCH})
+set(GIT_SHA1 unknown)
+set(GIT_BRANCH unknown)
+find_package(Git QUIET)
+if(Git_FOUND)
+  execute_process(COMMAND "${CMAKE_COMMAND}" -E env GIT_OPTIONAL_LOCKS=0
+    "${GIT_EXECUTABLE}" rev-parse --short=12 HEAD
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" OUTPUT_VARIABLE _sha
+    OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE _git_result ERROR_QUIET)
+  if(_git_result EQUAL 0)
+    set(GIT_SHA1 "${_sha}")
   endif()
-else()
-  add_definitions(-DQT_DEBUG)
+  execute_process(COMMAND "${CMAKE_COMMAND}" -E env GIT_OPTIONAL_LOCKS=0
+    "${GIT_EXECUTABLE}" symbolic-ref --short HEAD
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" OUTPUT_VARIABLE _branch
+    OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE _git_result ERROR_QUIET)
+  if(_git_result EQUAL 0)
+    set(GIT_BRANCH "${_branch}")
+  endif()
 endif()
+add_compile_definitions(GIT_SHA1="${GIT_SHA1}" GIT_BRANCH="${GIT_BRANCH}")
+if(MSVC)
+  add_compile_definitions(NOMINMAX _USE_MATH_DEFINES)
+endif()
+
+find_package(Qt6 6.8 CONFIG REQUIRED COMPONENTS Core Gui Widgets Network Xml OpenGLWidgets)
+find_package(CGAL 6 CONFIG REQUIRED)
+find_package(VTK 9 CONFIG REQUIRED COMPONENTS
+  CommonCore CommonDataModel CommonExecutionModel CommonMath CommonTransforms CommonColor
+  FiltersCore FiltersGeneral FiltersGeometry FiltersSources FiltersModeling FiltersExtraction
+  IOCore IOGeometry IOLegacy IOPLY IOXML
+  RenderingCore RenderingAnnotation RenderingFreeType RenderingOpenGL2
+  InteractionStyle InteractionWidgets ChartsCore GUISupportQt
+  hdf5)   # VTK's bundled HDF5 (vtk_hdf5.h) for the DrNUM mesh writer
+if(ENGRID_USE_OPENVDB)
+  # Current vcpkg exports a config package, not the old /opt/... Find module.
+  find_package(OpenVDB CONFIG REQUIRED)
+endif()
+if(ENGRID_USE_CGNS)
+  find_package(cgns CONFIG REQUIRED)
+endif()
+option(PROFILING "Add debugging information to Release for profiling" OFF)
+option(ENGRID_TETGEN_CGAL_PREDICATES "Use CGAL predicates in bundled TetGen (matches the former Linux build)" ON)
 
 add_subdirectory(tetgen)
 add_subdirectory(libengrid)
-
 add_executable(engrid main.cpp)
+target_link_libraries(engrid PRIVATE libengrid)
+if(APPLE)
+  set_target_properties(engrid PROPERTIES MACOSX_BUNDLE TRUE)
+endif()
+vtk_module_autoinit(TARGETS engrid libengrid MODULES ${VTK_LIBRARIES})
+if(UNIX AND NOT APPLE)
+  set_target_properties(engrid libengrid PROPERTIES INSTALL_RPATH "$ORIGIN;$ORIGIN/../${CMAKE_INSTALL_LIBDIR}")
+endif()
 
-target_link_libraries(engrid libengrid)
-target_link_libraries(engrid tet)
-target_link_libraries(engrid Qt5::Core)
-target_link_libraries(engrid Qt5::Gui)
-target_link_libraries(engrid Qt5::Widgets)
-target_link_libraries(engrid Qt5::Network)
-target_link_libraries(engrid Qt5::Xml)
-target_link_libraries(engrid ${VTK_LIBRARIES})
+install(TARGETS engrid libengrid RUNTIME_DEPENDENCY_SET engrid_runtime
+  RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+  LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+  ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+  BUNDLE DESTINATION .)
+# Batch entry points select offscreen even when Qt's default platform is xcb.
+# Qt 6.10+ deploys only selected platform plugins unless explicitly included.
+set(_qt_batch_plugins)
+if(Qt6_VERSION VERSION_GREATER_EQUAL 6.10 AND TARGET Qt6::QOffscreenIntegrationPlugin)
+  list(APPEND _qt_batch_plugins INCLUDE_PLUGINS qoffscreen)
+endif()
+if(WIN32)
+  get_filename_component(_msvc_bin "${CMAKE_LINKER}" DIRECTORY)
+  if(MSVC)
+    install(CODE "set(CMAKE_GET_RUNTIME_DEPENDENCIES_TOOL dumpbin)\nset(CMAKE_GET_RUNTIME_DEPENDENCIES_COMMAND \"${_msvc_bin}/dumpbin.exe\")")
+  endif()
+  install(RUNTIME_DEPENDENCY_SET engrid_runtime
+    DIRECTORIES "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/bin" "$<TARGET_FILE_DIR:libengrid>"
+    PRE_EXCLUDE_REGEXES "[Aa][Pp][Ii]-[Mm][Ss]-.*" "[Ee][Xx][Tt]-[Mm][Ss]-.*"
+      "[Mm][Ss][Vv][Cc].*" "[Vv][Cc][Rr][Uu][Nn][Tt][Ii][Mm][Ee].*" "[Cc][Oo][Nn][Cc][Rr][Tt].*"
+    POST_EXCLUDE_REGEXES [[.*[\\/][Ww][Ii][Nn][Dd][Oo][Ww][Ss][\\/].*]]
+    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+  qt_generate_deploy_app_script(TARGET engrid OUTPUT_SCRIPT _qt_deploy
+    NO_UNSUPPORTED_PLATFORM_ERROR ${_qt_batch_plugins} DEPLOY_TOOL_OPTIONS --no-compiler-runtime)
+else()
+  qt_generate_deploy_app_script(TARGET engrid OUTPUT_SCRIPT _qt_deploy
+    NO_UNSUPPORTED_PLATFORM_ERROR ${_qt_batch_plugins})
+endif()
+install(SCRIPT ${_qt_deploy})
+install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/../licence.txt"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../gpl.txt"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../fdl-1.3.txt"
+  DESTINATION ${CMAKE_INSTALL_DATADIR}/engrid/licenses)
+install(FILES tetgen/LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/engrid/licenses/tetgen)
 
-install(TARGETS engrid DESTINATION bin)
+# Python is a stdlib-only developer reporting tool, never an enGrid runtime.
+find_package(Python3 QUIET COMPONENTS Interpreter)
+if(Python3_Interpreter_FOUND AND VCPKG_INSTALLED_DIR)
+  get_filename_component(_engrid_vcpkg_scripts "${CMAKE_TOOLCHAIN_FILE}" DIRECTORY)
+  get_filename_component(_engrid_vcpkg_root "${_engrid_vcpkg_scripts}/../.." ABSOLUTE)
+  add_custom_target(engrid_notices
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/collect_dependency_notices.py"
+      --installed-dir "${VCPKG_INSTALLED_DIR}" --triplet "${VCPKG_TARGET_TRIPLET}"
+      --vcpkg-root "${_engrid_vcpkg_root}"
+      --output "${CMAKE_CURRENT_BINARY_DIR}/release-evidence"
+    VERBATIM)
+  install(DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/release-evidence/licenses/"
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/engrid/licenses/third-party OPTIONAL)
+endif()
 
-install(
-  FILES engrid.bash
-  PERMISSIONS OWNER_EXECUTE OWNER_READ OWNER_WRITE GROUP_EXECUTE GROUP_READ
-  DESTINATION bin
-)
-
-add_dependencies(engrid tetgen libengrid)
-
+if(BUILD_TESTING)
+  if(Python3_Interpreter_FOUND)
+    add_test(NAME engrid_notice_collection
+      COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/../tests/test_dependency_notices.py")
+  endif()
+  add_test(NAME engrid_usage COMMAND engrid -h)
+  add_test(NAME engrid_batch_usage COMMAND engrid --batch --help)
+  set_tests_properties(engrid_usage engrid_batch_usage PROPERTIES TIMEOUT 30)
+endif()

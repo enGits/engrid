@@ -21,6 +21,8 @@
 
 #include "guiedgelengthsourcesphere.h"
 
+#include <vtkSphereSource.h>
+
 GuiEdgeLengthSourceSphere::GuiEdgeLengthSourceSphere()
 {
   m_Centre = vec3_t(0,0,0);
@@ -96,3 +98,16 @@ double GuiEdgeLengthSourceSphere::edgeLength(vec3_t x)
   return m_Length1 + r/m_Radius*(m_Length2 - m_Length1);
 }
 
+
+vtkSmartPointer<vtkPolyData> GuiEdgeLengthSourceSphere::displaySurface()
+{
+  vtkSmartPointer<vtkSphereSource> sphere = vtkSmartPointer<vtkSphereSource>::New();
+  sphere->SetCenter(m_Centre.data());
+  sphere->SetRadius(m_Radius);
+  sphere->SetThetaResolution(48);
+  sphere->SetPhiResolution(32);
+  sphere->Update();
+  vtkSmartPointer<vtkPolyData> surface = vtkSmartPointer<vtkPolyData>::New();
+  surface->DeepCopy(sphere->GetOutput());
+  return surface;
+}

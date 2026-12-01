@@ -65,6 +65,12 @@ public:
  * Operations will typically be triggered by a Qt event; the MainWindow
  * object will call operator() with the current grid as parameter.
  */
+/**
+ * Put this line into the class body of an operation that leaves the grid as it is -- a dialog that only writes
+ * settings, an export, a check, a pick: no undo step is taken before it. Every other operation is undoable.
+ */
+#define EG_NOT_UNDOABLE bool undoable() const override { return false; }
+
 class Operation : public EgVtkObject
 {
   
@@ -80,8 +86,7 @@ private: // attributes
   /// If true, attempts to lock the mutex when Operation::operator()() is called. If the lock was obtained, all other "lock_gui operations" will not work until the current "lock_gui opration" is done.
   bool               lock_gui;
   
-  bool               m_quicksave;             ///< save grid after operation finished?
-  bool               m_resetoperationcounter; ///< reset operation counter after operation finished? (default is false)
+  int                m_UndoSeq;               ///< the undo snapshot taken before this operation (0 = none)
   bool               autoset;
   Error             *err;
   QString            volume_name;
@@ -106,6 +111,7 @@ protected: // attributes
 protected: // methods
   
   void checkGrid();
+  void snapshotForUndo();   ///< the undo snapshot of the main grid before operate() (GuiMainWindow::undoSnapshot)
   void updateActors();
   GuiMainWindow* mainWindow();
   virtual void operate() = 0;
@@ -147,8 +153,7 @@ public: // methods
   OperationThread& getThread() { return thread; }
   void enableAutoSet() { autoset = true; }
   void disableAutoSet() { autoset = false; }
-  void setQuickSave(bool b) { m_quicksave = b; }
-  void setResetOperationCounter(bool b) { m_resetoperationcounter=b; }
+  virtual bool undoable() const { return true; }   ///< an undo step is taken before this operation (EG_NOT_UNDOABLE says no)
   void setVerboseOn() { m_Verbose = true; }
   void setVerboseOff() { m_Verbose = false; }
   

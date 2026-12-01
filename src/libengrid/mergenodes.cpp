@@ -25,8 +25,6 @@
 MergeNodes::MergeNodes()
 {
   EG_TYPENAME;
-  //Activate undo/redo
-  setQuickSave(true);
 }
 
 void MergeNodes::operate()

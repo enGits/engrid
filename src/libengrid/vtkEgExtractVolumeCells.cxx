@@ -20,6 +20,7 @@
 // ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 #include "vtkEgExtractVolumeCells.h"
 
+#include <algorithm>
 #include <vtkIdList.h>
 #include <vtkSmartPointer.h>
 #include <vtkType.h>
@@ -37,6 +38,9 @@ vtkEgExtractVolumeCells::vtkEgExtractVolumeCells()
   m_ExtrWedges   = true;
   m_ExtrHexes    = true;
   m_ExtrPolys    = true;
+  m_ProjMTime    = 0;
+  m_ProjNumCells = -1;
+  m_ProjN        = vec3_t(0, 0, 0);
 }
 
 void vtkEgExtractVolumeCells::SetX(vec3_t x)
@@ -205,45 +209,54 @@ void vtkEgExtractVolumeCells::Setnz(double nz)
 
 void vtkEgExtractVolumeCells::ExecuteEg()
 {
-  QSet<vtkIdType> ex_cells;
-  for (vtkIdType id_cell = 0; id_cell < m_Input->GetNumberOfCells(); ++id_cell) {
-    if (isVolume(id_cell, m_Input)) {
-      bool select = true;
-      vtkIdType type_cell = m_Input->GetCellType(id_cell);
-      if (!m_ExtrTetras && type_cell == VTK_TETRA) {
-        select = false;
-      }
-      if (!m_ExtrPyramids && type_cell == VTK_PYRAMID) {
-        select = false;
-      }
-      if (!m_ExtrWedges && type_cell == VTK_WEDGE) {
-        select = false;
-      }
-      if (!m_ExtrHexes && type_cell == VTK_HEXAHEDRON) {
-        select = false;
-      }
-      if (!m_ExtrPolys && type_cell == VTK_POLYHEDRON) {
-        select = false;
-      }
-      if (m_Clip && select) {
-        QList<vtkIdType> pts;
+  const vtkIdType num_cells = m_Input->GetNumberOfCells();
+  //
+  // the clip test per cell is "every point of the cell on the positive side of the plane", i.e. the smallest
+  // projection of the cell's points onto the normal is not below the plane's. That minimum depends on the grid and
+  // the normal only, so it is cached and a change of the plane's point (the slider) costs one comparison per cell.
+  //
+  if (m_Clip) {
+    const bool stale = (m_ProjMTime != m_Input->GetMTime()) || (m_ProjNumCells != num_cells) || ((m_ProjN - m_N).abs() > 0);
+    if (stale) {
+      m_ProjMin.assign(num_cells, 0.0);
+      QList<vtkIdType> pts;
+      for (vtkIdType id_cell = 0; id_cell < num_cells; ++id_cell) {
+        if (!isVolume(id_cell, m_Input)) {
+          continue;
+        }
+        pts.clear();
         getPointsOfCell(m_Input, id_cell, pts);
+        double pmin = 1e300;
         foreach (vtkIdType id_node, pts) {
           vec3_t x;
           m_Input->GetPoints()->GetPoint(id_node, x.data());
-          if ((x - m_X)*m_N < 0) {
-            select = false;
-            break;
-          }
+          pmin = std::min(pmin, x*m_N);
         }
+        m_ProjMin[id_cell] = pmin;
       }
-      if (select) {
-        ex_cells.insert(id_cell);
-      }
+      m_ProjMTime    = m_Input->GetMTime();
+      m_ProjNumCells = num_cells;
+      m_ProjN        = m_N;
     }
   }
-  QVector<vtkIdType> cells(ex_cells.size());
-  qCopy(ex_cells.begin(), ex_cells.end(), cells.begin());
+  const double plane = m_X*m_N;
+  QVector<vtkIdType> cells;
+  cells.reserve(num_cells);
+  for (vtkIdType id_cell = 0; id_cell < num_cells; ++id_cell) {
+    vtkIdType type_cell = m_Input->GetCellType(id_cell);
+    bool select = false;
+    if      (type_cell == VTK_TETRA)      select = m_ExtrTetras;
+    else if (type_cell == VTK_PYRAMID)    select = m_ExtrPyramids;
+    else if (type_cell == VTK_WEDGE)      select = m_ExtrWedges;
+    else if (type_cell == VTK_HEXAHEDRON) select = m_ExtrHexes;
+    else if (type_cell == VTK_POLYHEDRON) select = m_ExtrPolys;
+    if (select && m_Clip) {
+      select = (m_ProjMin[id_cell] >= plane);
+    }
+    if (select) {
+      cells.append(id_cell);
+    }
+  }
   QVector<vtkIdType> nodes;
   QVector<int>       _nodes;
   getNodesFromCells(cells, nodes, m_Input);

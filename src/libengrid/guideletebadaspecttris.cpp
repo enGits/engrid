@@ -57,7 +57,7 @@ void GuiDeleteBadAspectTris::operate()
     copyNodeData(m_Grid, id_node, new_grid, id_node);
   };
   foreach (vtkIdType id_cell, new_cells) {
-    EG_GET_CELL(id_cell, m_Grid);
+    EG_GET_CELL_IDLIST(id_cell, m_Grid);
     vtkIdType id_new_cell = new_grid->InsertNextCell(type_cell, ptIds);
     copyCellData(m_Grid, id_cell, new_grid, id_new_cell);
   };

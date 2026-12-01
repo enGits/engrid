@@ -45,6 +45,7 @@ public: // methods
   virtual void    setDlgFields();
   virtual void    readDlgFields();
   virtual double  edgeLength(vec3_t x);
+  virtual vtkSmartPointer<vtkPolyData> displaySurface();
 
 };
 

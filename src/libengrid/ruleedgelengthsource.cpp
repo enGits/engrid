@@ -21,60 +21,65 @@
 // 
 #include "ruleedgelengthsource.h"
 #include "guimainwindow.h"
+#include "featuretree.h"
+#include "vertexmeshdensity.h"
 
-RuleEdgeLengthSource::RuleEdgeLengthSource(QString rule, vtkUnstructuredGrid *grid)
+RuleEdgeLengthSource::RuleEdgeLengthSource(QString rule, vtkUnstructuredGrid *grid, const QVector<bool> *feature_nodes)
 {
   readGrowthFactor();
-  bool is_valid = true;
-  QList<QList<int> > bc_combinations;
-  rule = rule.trimmed();
-  QList<QString> all_symbolic_bcs;
-  QMap<QString, int> name2bc;
   QVector<int> bcs;
   GuiMainWindow::pointer()->getAllBoundaryCodes(bcs);
-  foreach (int bc, bcs) {
-    QString name = GuiMainWindow::pointer()->getBC(bc).getName();
-    all_symbolic_bcs.append(name);
-    name2bc[name] = bc;
-  }
-  QStringList parts = rule.split("=");
-  if (parts.count() > 1) {
-    QString left  = parts[0].trimmed();
-    m_EdgeLength = parts[1].trimmed().toDouble();
-    QStringList or_parts = left.split("<OR>");
-    foreach (QString or_part, or_parts) {
-      QList<int> bc_combination;
-      or_part = or_part.trimmed();
-      QStringList and_parts = or_part.split("<AND>");
-      foreach (QString and_part, and_parts) {
-        and_part = and_part.trimmed();
-        if (!all_symbolic_bcs.contains(and_part)) {
-          QString msg = "unknown boundary name \"" + and_part + "\" in rule:\"" + rule + "\"";
-          EG_ERR_RETURN(msg);
-        }
-        int bc = name2bc[and_part];
-        bc_combination.append(bc);
-      }
-      bc_combinations.append(bc_combination);
+  // names of defined boundaries that are currently not in the grid (e.g. walls replaced by the
+  // layer interface during the volume fill) stay valid in a rule and simply select no nodes
+  foreach (int bc, GuiMainWindow::pointer()->getDefinedBoundaryCodes()) {
+    if (!bcs.contains(bc)) {
+      bcs.append(bc);
     }
-  } else {
-    is_valid = true;
   }
-  if (!is_valid) {
-    QString msg = "invalid rule:\"" + rule + "\"";
-    EG_ERR_RETURN(msg);
+  QMap<QString, int> name2bc;
+  foreach (int bc, bcs) {
+    name2bc[GuiMainWindow::pointer()->getBC(bc).getName()] = bc;
+  }
+  QVector<VertexMeshDensity> rows;
+  QString error;
+  if (!VertexMeshDensity::parseRules(rule.trimmed(), name2bc, rows, error)) {
+    EG_ERR_RETURN("surface mesh rules: " + error);
+  }
+  m_EdgeLength = EG_LARGE_REAL;   // one rule, one length: the rows share it
+  bool need_feature = false;
+  foreach (const VertexMeshDensity &row, rows) {
+    m_EdgeLength = row.density;
+    if (row.feature) {
+      need_feature = true;
+    }
+  }
+  FeatureTree *tree = NULL;
+  if (need_feature && !feature_nodes) {
+    tree = GuiMainWindow::pointer()->getFeatureTree();
   }
   MeshPartition part(grid, true);
   for (vtkIdType id_node = 0; id_node < grid->GetNumberOfPoints(); ++id_node) {
-    QList<int> bcs;
-    for (int i = 0; i < part.n2bcGSize(id_node); ++i) {
-      bcs.append(part.n2bcG(id_node, i));
+    bool on_feature = false;
+    if (feature_nodes) {
+      on_feature = (*feature_nodes)[id_node];
+    } else if (tree) {
+      on_feature = tree->entityType(FeatureTree::nodeEntity(grid, id_node)) != FeatureTree::NoEntity;
     }
     bool use_node = false;
-    foreach (QList<int> bc_combination, bc_combinations) {
+    foreach (const VertexMeshDensity &row, rows) {
+      if (row.feature && !on_feature) {
+        continue;
+      }
       bool found = true;
-      foreach (int bc, bc_combination) {
-        if (!bcs.contains(bc)) {
+      for (QMap<int,int>::const_iterator it = row.BCmap.constBegin(); it != row.BCmap.constEnd(); ++it) {
+        bool present = false;
+        for (int i = 0; i < part.n2bcGSize(id_node); ++i) {
+          if (part.n2bcG(id_node, i) == it.key()) {
+            present = true;
+            break;
+          }
+        }
+        if ((it.value() == 2 && !present) || (it.value() == 0 && present)) {   // 2 required, 0 forbidden, 1 any
           found = false;
           break;
         }
@@ -98,11 +103,18 @@ void RuleEdgeLengthSource::readGrowthFactor()
   QString buffer = GuiMainWindow::pointer()->getXmlSection("engrid/surface/settings");
   if(!buffer.isEmpty()) {
     QTextStream in(&buffer, QIODevice::ReadOnly);
+    // settings format v2 (2026) has a leading "v2" token in front of: max. edge length, min. edge length, growth factor
     QString str;
     in >> str;
+    if (str == "v2") {
+      in >> str;
+    }
     in >> str;
     in >> str;
     m_GrowthFactor = str.toDouble();
+    if (m_GrowthFactor <= 1.0) {
+      EG_ERR_RETURN("surface rules: the growth factor of the surface settings must be larger than one");
+    }
   } else {
     m_GrowthFactor = 2.0;
   }

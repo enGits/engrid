@@ -1,0 +1,105 @@
+# enGrid user manual -- MkDocs with the Material theme.
+#   preview:   mkdocs serve            (http://127.0.0.1:8000)
+#   build:     mkdocs build --strict   -> site/  (works from file://, zip it to hand it out)
+#   publish:   mkdocs gh-deploy        (GitHub Pages; enGrid only)
+site_name: enGrid Manual
+site_description: User manual of enGrid, the open-source mesh generator for CFD
+site_author: enGits GmbH
+site_url: https://engits.github.io/engrid/
+repo_url: https://github.com/enGits/engrid
+repo_name: enGits/engrid
+edit_uri: ""
+copyright: "&copy; enGits GmbH. enGrid is free software under the GPL."
+
+docs_dir: docs
+site_dir: site
+
+theme:
+  name: material
+  logo: assets/logo_engits.png
+  favicon: assets/logo_engits.png
+  language: en
+  features:
+    - navigation.tabs
+    - navigation.sections
+    - navigation.expand
+    - navigation.top
+    - navigation.footer
+    - toc.follow
+    - search.suggest
+    - search.highlight
+    - content.code.copy
+    - content.tabs.link
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/weather-night
+        name: dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/weather-sunny
+        name: light mode
+
+extra_css:
+  - stylesheets/extra.css
+
+plugins:
+  - search
+  - privacy          # fonts and scripts the theme would load from other servers are fetched at build time and served from site/
+  - offline          # search and navigation work from file:// -- the site/ folder is the standalone deliverable
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - def_list
+  - footnotes
+  - md_in_html
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.details
+  - pymdownx.emoji:
+      emoji_index: !!python/name:material.extensions.emoji.twemoji
+      emoji_generator: !!python/name:material.extensions.emoji.to_svg
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.inlinehilite
+  - pymdownx.keys
+  - pymdownx.snippets
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+  - pymdownx.tabbed:
+      alternate_style: true
+
+nav:
+  - Home: index.md
+  - Getting started:
+      - Installation: getting-started/installation.md
+      - A first mesh: getting-started/first-mesh.md
+      - Concepts: getting-started/concepts.md
+  - Tutorials:
+      - Overview: tutorials/index.md
+      - "1 · Damper": tutorials/01-damper.md
+      - "2 · Sphere": tutorials/02-sphere.md
+      - "3 · Two cubes": tutorials/03-two-cubes.md
+  - Reference:
+      - Overview: reference/index.md
+      - Surface mesh rules: reference/surface-mesh-rules.md
+      - Edge length sources: reference/edge-length-sources.md
+      - Boundary layer parameters: reference/boundary-layer-parameters.md
+      - Flow conditions: reference/flow-conditions.md
+      - Batch mode: reference/batch-mode.md
+      - Case file format: reference/case-file.md
+      - File formats: reference/file-formats.md
+  - About:
+      - Licence: about/licence.md
+      - Building this manual: about/building-the-manual.md

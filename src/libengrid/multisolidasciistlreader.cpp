@@ -72,7 +72,7 @@ void MultiSolidAsciiStlReader::operate()
           EG_ERR_RETURN("unable to open file\"" + file_name + "\" for writing");
         }
         QTextStream f(&file);
-        f << buf << endl;
+        f << buf << Qt::endl;
       }
       StlReader stl;
       stl.setTolerance(tol);

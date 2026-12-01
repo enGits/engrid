@@ -40,12 +40,29 @@ public:
 
 protected:
 
-  bool m_CorrectCurvature;
+  bool   m_CorrectCurvature;
+  double m_FluctuationLimit;      ///< stop criterion: the fluctuation ratio max(inserted, deleted)/nodes of an iteration, percent
+  double m_ChangeLimit;           ///< stop criterion: the change ratio |inserted - deleted|/nodes of an iteration, percent
+  double m_LastChangeRatio;       ///< change ratio of the last iteration, percent, signed
+  double m_LastFluctuationRatio;  ///< fluctuation ratio of the last iteration, percent
+  int    m_LastIterations;        ///< iterations run by the last operate()
 
 public:
 
-  void setCorrectCurvature(bool flag) { m_CorrectCurvature = flag; }
-  
+  static double defaultFluctuationLimit()  { return 2.0; }
+  static double defaultChangeLimit()       { return 0.5; }
+
+  void setCorrectCurvature(bool flag)      { m_CorrectCurvature = flag; }
+  void setFluctuationLimit(double percent) { m_FluctuationLimit = percent; }
+  void setChangeLimit(double percent)      { m_ChangeLimit = percent; }
+
+  double lastChangeRatio()      const { return m_LastChangeRatio; }
+  double lastFluctuationRatio() const { return m_LastFluctuationRatio; }
+  int    lastIterations()       const { return m_LastIterations; }
+
+  /// the stop criterion on the last iteration: fluctuation ratio and |change ratio| at or below their limits
+  bool converged() const { return m_LastIterations > 0 && m_LastFluctuationRatio <= m_FluctuationLimit && fabs(m_LastChangeRatio) <= m_ChangeLimit; }
+
 };
 
 #endif

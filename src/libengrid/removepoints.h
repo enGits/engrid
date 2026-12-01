@@ -41,6 +41,10 @@ protected:
   double m_Threshold;
   bool   m_ProtectFeatureEdges;
   bool   m_PerformGeometricChecks;
+  double m_SurfaceTolerance; ///< an inscribed node may be this far (in longest edges) above its enclosing triangle and still be removed (<= 0: no hunt)
+  int    m_NumInscribedRemoved;
+  int    m_NumChordRemoved;
+  bool   m_InscribedOnly;    ///< only hunt inscribed nodes, leave the edge lengths alone
   bool   m_UpdatePSP;
 
   QVector<bool> m_IsFeatureNode;
@@ -60,11 +64,33 @@ public:
   void setUpdatePSPOn()  { m_UpdatePSP = true; }
   void setUpdatePSPOff() { m_UpdatePSP = false; }
   void setThreshold(double v) { m_Threshold = v; }
+  void setSurfaceTolerance(double t) { m_SurfaceTolerance = t; }
+  void setInscribedOnly(bool b) { m_InscribedOnly = b; }
+  int  getNumInscribedRemoved() { return m_NumInscribedRemoved; }
+  int  getNumChordRemoved() { return m_NumChordRemoved; }
   void fixNodes(const QVector<bool> &fixnodes);
 
 protected:
 
   virtual bool checkEdge(vtkIdType id_node1, vtkIdType id_node2);
+
+  /**
+   * A simple node with exactly three neighbours: three triangles inside a fourth one.
+   * Such a node carries no resolution (its removal leaves the enclosing triangle) and no swap can
+   * improve it, because every edge around it is locked. It is removed regardless of the edge lengths,
+   * unless it stands further above its enclosing triangle than the surface tolerance allows.
+   */
+  bool isInscribedNode(vtkIdType id_node);
+
+  /**
+   * A boundary edge vertex whose two neighbours along its line are joined by an edge of their own (a chord):
+   * the triangle (neighbour, node, neighbour) has all three nodes on the line and no area the smoothing
+   * could give it; the swap never touches it (the chord's two faces look like a 180 degree fold) and the
+   * edges along the line may be of a fine length. It is removed along the line regardless of the lengths.
+   * (The import of ConcaveConvex carries such triangles; once an insertion splits the chord, a node of one
+   * patch sits on the line between two line nodes and the wall is folded there, 2026-10-25.)
+   */
+  bool isChordVertex(vtkIdType id_node);
 
   void markFeatureEdges();
 

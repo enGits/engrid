@@ -21,6 +21,8 @@
 
 #include "guiedgelengthsourcebox.h"
 
+#include <vtkCubeSource.h>
+
 GuiEdgeLengthSourceBox::GuiEdgeLengthSourceBox()
 {
   m_X1 = vec3_t(0,0,0);
@@ -104,3 +106,15 @@ double GuiEdgeLengthSourceBox::edgeLength(vec3_t x)
 }
 
 
+
+vtkSmartPointer<vtkPolyData> GuiEdgeLengthSourceBox::displaySurface()
+{
+  vtkSmartPointer<vtkCubeSource> cube = vtkSmartPointer<vtkCubeSource>::New();
+  cube->SetBounds(std::min(m_X1[0], m_X2[0]), std::max(m_X1[0], m_X2[0]),
+                  std::min(m_X1[1], m_X2[1]), std::max(m_X1[1], m_X2[1]),
+                  std::min(m_X1[2], m_X2[2]), std::max(m_X1[2], m_X2[2]));
+  cube->Update();
+  vtkSmartPointer<vtkPolyData> surface = vtkSmartPointer<vtkPolyData>::New();
+  surface->DeepCopy(cube->GetOutput());
+  return surface;
+}

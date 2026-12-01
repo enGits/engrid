@@ -1,0 +1,54 @@
+{
+  "version": 3,
+  "cmakeMinimumRequired": { "major": 3, "minor": 24, "patch": 0 },
+  "configurePresets": [
+    {
+      "name": "release-base", "hidden": true,
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_TOOLCHAIN_FILE": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake",
+        "VCPKG_MANIFEST_MODE": "ON",
+        "ENGRID_USE_OPENVDB": "ON",
+        "ENGRID_USE_CGNS": "OFF"
+      }
+    },
+    {
+      "name": "windows", "inherits": "release-base",
+      "generator": "Visual Studio 18 2026", "architecture": "x64",
+      "binaryDir": "${sourceDir}/../build/windows-vcpkg",
+      "cacheVariables": {
+        "CMAKE_CONFIGURATION_TYPES": "Release",
+        "CMAKE_INSTALL_PREFIX": "${sourceDir}/../build/stage/windows",
+        "VCPKG_INSTALL_OPTIONS": "--x-buildtrees-root=$env{SystemDrive}/vcpkg-build/engrid",
+        "VCPKG_TARGET_TRIPLET": "x64-windows"
+      }
+    },
+    {
+      "name": "linux", "inherits": "release-base", "generator": "Ninja",
+      "binaryDir": "${sourceDir}/../build/linux-vcpkg",
+      "cacheVariables": {
+        "CMAKE_INSTALL_PREFIX": "${sourceDir}/../build/stage/linux",
+        "VCPKG_TARGET_TRIPLET": "x64-linux-dynamic"
+      }
+    },
+    {
+      "name": "macos-arm64", "inherits": "release-base", "generator": "Ninja",
+      "binaryDir": "${sourceDir}/../build/macos-arm64-vcpkg",
+      "cacheVariables": {
+        "CMAKE_INSTALL_PREFIX": "${sourceDir}/../build/stage/macos-arm64",
+        "CMAKE_OSX_ARCHITECTURES": "arm64",
+        "VCPKG_TARGET_TRIPLET": "arm64-osx-dynamic"
+      }
+    }
+  ],
+  "buildPresets": [
+    { "name": "windows", "configurePreset": "windows", "configuration": "Release" },
+    { "name": "linux", "configurePreset": "linux" },
+    { "name": "macos-arm64", "configurePreset": "macos-arm64" }
+  ],
+  "testPresets": [
+    { "name": "windows", "configurePreset": "windows", "configuration": "Release", "output": { "outputOnFailure": true } },
+    { "name": "linux", "configurePreset": "linux", "output": { "outputOnFailure": true } },
+    { "name": "macos-arm64", "configurePreset": "macos-arm64", "output": { "outputOnFailure": true } }
+  ]
+}

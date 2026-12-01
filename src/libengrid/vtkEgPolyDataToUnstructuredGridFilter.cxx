@@ -98,7 +98,7 @@ int vtkEgPolyDataToUnstructuredGridFilter::RequestData
     input->BuildCells();
     output->Allocate(input->GetNumberOfPolys(), input->GetNumberOfPolys());
     for (vtkIdType cellId = 0; cellId < input->GetNumberOfPolys(); ++cellId) {
-      EG_GET_CELL(cellId, input);
+      EG_GET_CELL_IDLIST(cellId, input);
       if (num_pts == 3) {
         output->InsertNextCell(VTK_TRIANGLE, ptIds);
       } else if (num_pts == 4) {

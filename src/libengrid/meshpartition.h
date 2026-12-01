@@ -275,6 +275,15 @@ public: // methods
   int       n2bcG(vtkIdType id_node, int j);
 
   bool hasNeighNode(vtkIdType id_node, vtkIdType id_neigh);
+
+  /**
+   * Keep the node-to-cell and node-to-node tables in step with an edge swap of two triangles,
+   * (a,p1,p2) -> (p1,b,a) in id_cell1 and (b,p2,p1) -> (b,p2,a) in id_cell2: p1 loses id_cell2 and p2
+   * loses id_cell1, a gains id_cell2 and b gains id_cell1, the edge p1-p2 goes and the edge a-b comes.
+   * Tables which are not built yet are left alone (they are built fresh on the next access). The order
+   * of the entries differs from a rebuild's; the edge swapping reads these tables as sets only.
+   */
+  void updateSwappedEdge(vtkIdType a, vtkIdType b, vtkIdType p1, vtkIdType p2, vtkIdType id_cell1, vtkIdType id_cell2);
   bool hasBC(vtkIdType id_node, int bc);
 
   /**
@@ -407,7 +416,7 @@ template <class C>
 inline void MeshPartition::setCells(const C& cls)
 {
   m_Cells.resize(cls.size());
-  qCopy(cls.begin(), cls.end(), m_Cells.begin());
+  std::copy(cls.begin(), cls.end(), m_Cells.begin());
   ++m_CellsStamp;
 }
 
@@ -577,120 +586,120 @@ inline const QVector<QVector<int> >& MeshPartition::getC2C()
 inline int MeshPartition::n2nLSize(int i_nodes)
 {
   checkN2N();
-  return m_N2N[i_nodes].size();
+  return m_N2N.at(i_nodes).size();
 }
 
 inline int MeshPartition::n2nLL(int i_nodes, int j)
 {
   checkN2N();
-  return m_N2N[i_nodes][j];
+  return m_N2N.at(i_nodes).at(j);
 }
 
 inline vtkIdType MeshPartition::n2nLG(int i_nodes, int j)
 {
   checkN2N();
-  return m_Nodes[m_N2N[i_nodes][j]];
+  return m_Nodes.at(m_N2N.at(i_nodes).at(j));
 }
 
 inline int MeshPartition::n2nGSize(vtkIdType id_node)
 {
   checkN2N();
-  return m_N2N[m_LNodes[id_node]].size();
+  return m_N2N.at(m_LNodes.at(id_node)).size();
 }
 
 inline int MeshPartition::n2nGL(vtkIdType id_node, int j)
 {
   checkN2N();
-  return m_N2N[m_LNodes[id_node]][j];
+  return m_N2N.at(m_LNodes.at(id_node)).at(j);
 }
 
 inline vtkIdType MeshPartition::n2nGG(vtkIdType id_node, int j)
 {
   checkN2N();
-  return m_Nodes[m_N2N[m_LNodes[id_node]][j]];
+  return m_Nodes.at(m_N2N.at(m_LNodes.at(id_node)).at(j));
 }
 
 inline int MeshPartition::n2cLSize(int i_nodes)
 {
   checkN2C();
-  return m_N2C[i_nodes].size();
+  return m_N2C.at(i_nodes).size();
 }
 
 inline int MeshPartition::n2cLL(int i_nodes, int j)
 {
   checkN2C();
-  return m_N2C[i_nodes][j];
+  return m_N2C.at(i_nodes).at(j);
 }
 
 inline vtkIdType MeshPartition::n2cLG(int i_nodes, int j)
 {
   checkN2C();
-  int i_cell = m_N2C[i_nodes][j];
+  int i_cell = m_N2C.at(i_nodes).at(j);
   if(i_cell<0) return(-1);
-  else return m_Cells[i_cell];
+  else return m_Cells.at(i_cell);
 }
 
 inline int MeshPartition::n2cGSize(vtkIdType id_node)
 {
   checkN2C();
-  return m_N2C[m_LNodes[id_node]].size();
+  return m_N2C.at(m_LNodes.at(id_node)).size();
 }
 
 inline int MeshPartition::n2cGL(vtkIdType id_node, int j)
 {
   checkN2C();
-  return m_N2C[m_LNodes[id_node]][j];
+  return m_N2C.at(m_LNodes.at(id_node)).at(j);
 }
 
 inline vtkIdType MeshPartition::n2cGG(vtkIdType id_node, int j)
 {
   checkN2C();
-  int i_cell = m_N2C[m_LNodes[id_node]][j];
+  int i_cell = m_N2C.at(m_LNodes.at(id_node)).at(j);
   if(i_cell<0) return(-1);
-  else return m_Cells[i_cell];
+  else return m_Cells.at(i_cell);
 }
 
 inline int MeshPartition::c2cLSize(int i_cells)
 {
   checkC2C();
-  return m_C2C[i_cells].size();
+  return m_C2C.at(i_cells).size();
 }
 
 inline int MeshPartition::c2cLL(int i_cells, int j)
 {
   checkC2C();
-  return m_C2C[i_cells][j];
+  return m_C2C.at(i_cells).at(j);
 }
 
 inline vtkIdType MeshPartition::c2cLG(int i_cells, int j)
 {
   checkC2C();
-  int i_cell = m_C2C[i_cells][j];
+  int i_cell = m_C2C.at(i_cells).at(j);
   if(i_cell<0) return(-1);
-  else return m_Cells[i_cell];
+  else return m_Cells.at(i_cell);
 }
 
 inline int MeshPartition::c2cGSize(vtkIdType id_cell)
 {
   checkC2C();
   checkLCells();
-  return m_C2C[m_LCells[id_cell]].size();
+  return m_C2C.at(m_LCells.at(id_cell)).size();
 }
 
 inline int MeshPartition::c2cGL(vtkIdType id_cell, int j)
 {
   checkC2C();
   checkLCells();
-  return m_C2C[m_LCells[id_cell]][j];
+  return m_C2C.at(m_LCells.at(id_cell)).at(j);
 }
 
 inline vtkIdType MeshPartition::c2cGG(vtkIdType id_cell, int j)
 {
   checkC2C();
   checkLCells();
-  int i_cell = m_C2C[m_LCells[id_cell]][j];
+  int i_cell = m_C2C.at(m_LCells.at(id_cell)).at(j);
   if(i_cell<0) return(-1);
-  else return m_Cells[i_cell];
+  else return m_Cells.at(i_cell);
 }
 
 inline int MeshPartition::getNumberOfCells()
@@ -707,49 +716,49 @@ inline int MeshPartition::getNumberOfNodes()
 inline int MeshPartition::localNode(vtkIdType id_node)
 {
   checkLNodes();
-  return m_LNodes[id_node];
+  return m_LNodes.at(id_node);
 }
 
 inline vtkIdType MeshPartition::globalNode(int i)
 {
   checkNodes();
-  return m_Nodes[i];
+  return m_Nodes.at(i);
 }
 
 inline int MeshPartition::localCell(vtkIdType id_cell)
 {
   checkLCells();
-  return m_LCells[id_cell];
+  return m_LCells.at(id_cell);
 }
 
 inline vtkIdType MeshPartition::globalCell(int i)
 {
   if(i<0) return(-1);
-  else return m_Cells[i];
+  else return m_Cells.at(i);
 }
 
 inline int MeshPartition::n2bcLSize(int i_nodes)
 {
   checkN2BC();
-  return m_N2BC[i_nodes].size();
+  return m_N2BC.at(i_nodes).size();
 }
 
 inline int MeshPartition::n2bcL(int i_nodes, int j)
 {
   checkN2BC();
-  return m_N2BC[i_nodes][j];
+  return m_N2BC.at(i_nodes).at(j);
 }
 
 inline int MeshPartition::n2bcGSize(vtkIdType id_node)
 {
   checkN2BC();
-  return m_N2BC[m_LNodes[id_node]].size();
+  return m_N2BC.at(m_LNodes.at(id_node)).size();
 }
 
 inline int MeshPartition::n2bcG(vtkIdType id_node, int j)
 {
   checkN2BC();
-  return m_N2BC[m_LNodes[id_node]][j];
+  return m_N2BC.at(m_LNodes.at(id_node)).at(j);
 }
 
 template <typename C>
@@ -797,7 +806,7 @@ void MeshPartition::getCommonBcs(const C &nodes, QVector<int> &common_bcs)
     }
   }
   common_bcs.resize(bcs.size());
-  qCopy(bcs.begin(), bcs.end(), common_bcs.begin());
+  std::copy(bcs.begin(), bcs.end(), common_bcs.begin());
 }
 
 template <typename C>

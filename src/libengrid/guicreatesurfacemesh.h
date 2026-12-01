@@ -26,22 +26,27 @@
 #include "vertexmeshdensity.h"
 #include "surfaceoperation.h"
 #include "edgelengthsourcemanager.h"
+#include "shelllayer.h"
 
 #include <vtkPolyDataAlgorithm.h>
 
 class GuiCreateSurfaceMesh : public DialogOperation<Ui::GuiCreateSurfaceMesh, SurfaceOperation>
 {
-  
+  EG_NOT_UNDOABLE   // writes the surface settings only; the mesher is GuiSurfaceMesher
+
   Q_OBJECT;
-  
+
 private slots:
-  
+  void updateLayerFieldStates();   ///< a field which only makes sense with a box ticked is enabled with that box
+  void expertDefaults();           ///< the expert settings of the layer back to the measured defaults
+
   void SelectAll_BC();
   void ClearAll_BC();
-  void updateTriangulateFarfieldState(bool on);
-  
+  void SelectAll_BLayer();
+  void ClearAll_BLayer();
+
 protected: // methods
-  
+
   virtual void operate();
 
 private:
@@ -53,13 +58,18 @@ private:
   QVector<QVector<QString> > m_Table;
   void setTextFromTable();
   void getTableFromText();
-  
+  void expertToFields(const ShellLayer::Parameters &p);   ///< the expert settings of the layer into the fields behind "expert settings"
+  void fieldsToExpert(ShellLayer::Parameters &p) const;   ///< .. and back
+  static bool expertDiffers(const ShellLayer::Parameters &p);   ///< any expert setting off its measured default (the group is shown open then)
+
 public:
 
   GuiCreateSurfaceMesh();
-  
+
+  virtual void done(int result);   ///< remembers the window size (QSettings) for the next call of the dialog, then QDialog::done
+
   QString current_filename;
-  
+
 public slots:
 
   int  readSettings();
@@ -72,12 +82,8 @@ public slots:
   void addCone()   { m_ELSManager.addCone(); }
   void addBox()    { m_ELSManager.addBox(); }
   void addPipe()   { m_ELSManager.addPipe(); }
+  void addGeometry() { m_ELSManager.addGeometry(); }
 
-  void calc1();
-  void calc2();
-  void calc3();
-
-  void displayPb(int v);
 
 };
 

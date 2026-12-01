@@ -50,6 +50,8 @@ protected: // attributes
   double m_NodesPerQuarterCircle;
   double m_FeatureResolution2D;
   double m_FeatureResolution3D;
+  double m_SwapSurfaceTolerance;   ///< see SwapTriangles::setSurfaceTolerance
+  double m_SwapSurfaceHysteresis;  ///< see SwapTriangles::setSurfaceHysteresis
   bool   m_RespectFeatureEdgesForDeleteNodes;
   double m_FeatureAngleForDeleteNodes;
   bool   m_PerformGeometricTests;
@@ -76,11 +78,15 @@ protected: // methods
   void smooth(int N_iter, bool correct_curvature = false);
   int  insertNodes();
   int  deleteNodes();
+  int deleteInscribedNodes(); ///< remove simple nodes with exactly three neighbours only
   void computeMeshDensity();
   
 public:
 
   SurfaceAlgorithm();
+
+  /// default of the iteration guard: the stop criterion (SurfaceMesher) ends a run earlier, this count at the latest
+  static int defaultMaxIterations() { return 30; }
 
   void setVertexMeshDensityVector(QVector <VertexMeshDensity> a_VMDvector) { m_VMDvector = a_VMDvector; }
   void setMaxEdgeLength(double l)         { m_MaxEdgeLength = l; }

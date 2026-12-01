@@ -25,6 +25,7 @@
 #include "guiedgelengthsourcecone.h"
 #include "guiedgelengthsourcebox.h"
 #include "guiedgelengthsourcepipe.h"
+#include "guiedgelengthsourcegeometry.h"
 #include "guimainwindow.h"
 #include "ruleedgelengthsource.h"
 
@@ -36,6 +37,7 @@ EdgeLengthSourceManager::EdgeLengthSourceManager()
   m_Samples.push_back(new GuiEdgeLengthSourceCone);
   m_Samples.push_back(new GuiEdgeLengthSourceBox);
   m_Samples.push_back(new GuiEdgeLengthSourcePipe);
+  m_Samples.push_back(new GuiEdgeLengthSourceGeometry);
   m_ListWidget = NULL;
 }
 
@@ -87,6 +89,12 @@ void EdgeLengthSourceManager::read()
         }
         if (dynamic_cast<GuiEdgeLengthSourcePipe*>(sample)) {
           GuiEdgeLengthSourcePipe *S = new GuiEdgeLengthSourcePipe;
+          S->read(line.trimmed());
+          m_Sources.push_back(S);
+          break;
+        }
+        if (dynamic_cast<GuiEdgeLengthSourceGeometry*>(sample)) {
+          GuiEdgeLengthSourceGeometry *S = new GuiEdgeLengthSourceGeometry;
           S->read(line.trimmed());
           m_Sources.push_back(S);
           break;
@@ -176,6 +184,16 @@ void EdgeLengthSourceManager::addPipe()
   populateListWidget();
 }
 
+void EdgeLengthSourceManager::addGeometry()
+{
+  QString name = "geometry" + timeStamp();
+  GuiEdgeLengthSourceGeometry *S = new GuiEdgeLengthSourceGeometry;
+  S->setName(name);
+  S->config();   // the file is wanted right away
+  m_Sources.append(S);
+  populateListWidget();
+}
+
 void EdgeLengthSourceManager::addBox()
 {
   QString name = "box" + timeStamp();
@@ -185,14 +203,14 @@ void EdgeLengthSourceManager::addBox()
   populateListWidget();
 }
 
-void EdgeLengthSourceManager::readRules(vtkUnstructuredGrid *grid)
+void EdgeLengthSourceManager::readRules(vtkUnstructuredGrid *grid, const QVector<bool> *feature_nodes)
 {
   QString rules_txt = GuiMainWindow::pointer()->getXmlSection("engrid/surface/rules");
   rules_txt = rules_txt.replace("\n", " ");
   rules_txt = rules_txt.trimmed();
-  QStringList rules = rules_txt.split(";", QString::SkipEmptyParts);
+  QStringList rules = rules_txt.split(";", Qt::SkipEmptyParts);
   foreach (QString rule, rules) {
-    RuleEdgeLengthSource *S = new RuleEdgeLengthSource(rule.trimmed(), grid);
+    RuleEdgeLengthSource *S = new RuleEdgeLengthSource(rule.trimmed(), grid, feature_nodes);
     m_Sources.append(S);
   }
 }
@@ -202,7 +220,7 @@ void EdgeLengthSourceManager::readBoundaryLayerRules(vtkUnstructuredGrid *grid)
   QString rules_txt = GuiMainWindow::pointer()->getXmlSection("engrid/blayer/rules");
   rules_txt = rules_txt.replace("\n", " ");
   rules_txt = rules_txt.trimmed();
-  QStringList rules = rules_txt.split(";", QString::SkipEmptyParts);
+  QStringList rules = rules_txt.split(";", Qt::SkipEmptyParts);
   foreach (QString rule, rules) {
     RuleEdgeLengthSource *S = new RuleEdgeLengthSource(rule.trimmed(), grid);
     m_Sources.append(S);

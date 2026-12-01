@@ -34,9 +34,12 @@ connect(ui.actionExportBinaryPly,        SIGNAL(triggered()),       this, SLOT(e
 connect(ui.actionExportSu2,              SIGNAL(triggered()),       this, SLOT(callExportSu2()));
 connect(ui.actionExportDolfyn,           SIGNAL(triggered()),       this, SLOT(callExportDolfyn()));
 connect(ui.actionExportDrNum,            SIGNAL(triggered()),       this, SLOT(callExportDrNum()));
+connect(ui.actionExportDnm,              SIGNAL(triggered()),       this, SLOT(callExportDnm()));
+connect(ui.actionCreateDualMesh,         SIGNAL(triggered()),       this, SLOT(callCreateDualMesh()));
 connect(ui.actionExit,                   SIGNAL(triggered()),       this, SLOT(exit()));
 connect(ui.actionZoomAll,                SIGNAL(triggered()),       this, SLOT(zoomAll()));
 connect(ui.actionZoomOnPickedObject,     SIGNAL(triggered()),       this, SLOT(zoomOnPickedObject()));
+connect(ui.actionViewCentreHere,         SIGNAL(triggered()),       this, SLOT(centreView()));
 connect(ui.actionPrintGrid,              SIGNAL(triggered()),       this, SLOT(printGrid()));
 connect(ui.actionShowInfo,               SIGNAL(triggered()),       this, SLOT(info()));
 connect(ui.actionDeselectAll,            SIGNAL(triggered()),       this, SLOT(deselectAll()));
@@ -47,6 +50,7 @@ connect(ui.actionBoundaryCodes,          SIGNAL(triggered()),       this, SLOT(s
 connect(ui.actionNormalExtrusion,        SIGNAL(triggered()),       this, SLOT(normalExtrusion()));
 connect(ui.actionViewAxes,               SIGNAL(changed()),         this, SLOT(setAxesVisibility()));
 connect(ui.actionViewOrthogonal,         SIGNAL(changed()),         this, SLOT(setViewingMode()));
+connect(ui.actionViewMeshEdges,          SIGNAL(triggered()),       this, SLOT(setMeshEdgeVisibility()));
 connect(ui.actionViewNodeIDs,            SIGNAL(changed()),         this, SLOT(viewNodeIDs()));
 connect(ui.actionViewCellIDs,            SIGNAL(changed()),         this, SLOT(viewCellIDs()));
 connect(ui.actionChangeOrientation,      SIGNAL(triggered()),       this, SLOT(changeSurfaceOrientation()));
@@ -60,9 +64,14 @@ connect(ui.actionEditBoundaryConditions, SIGNAL(triggered()),       this, SLOT(e
 connect(ui.actionConfigure,              SIGNAL(triggered()),       this, SLOT(configure()));
 connect(ui.actionAbout,                  SIGNAL(triggered()),       this, SLOT(about()));
 connect(ui.actionStoreGeometry,          SIGNAL(triggered()),       this, SLOT(callUpdateSurfProj()));
-connect(ui.m_ActionYPlusCalculator,      SIGNAL(triggered()),       this, SLOT(callYPlusCalculator()));
+connect(ui.m_ActionYPlusCalculator,      SIGNAL(triggered()),       this, SLOT(callFlowConditions()));
 
 connect(ui.checkBox_UseVTKInteractor,    SIGNAL(stateChanged(int)), this, SLOT(setUseVTKInteractor(int)));
+// picking: without these the mode buttons changed nothing, because the picker is only ever
+// installed on the interactor by updatePickerMode()
+connect(ui.radioButton_CellPicker,       SIGNAL(toggled(bool)),     this, SLOT(updatePickerMode()));
+connect(ui.radioButton_PointPicker,      SIGNAL(toggled(bool)),     this, SLOT(updatePickerMode()));
+connect(ui.checkBox_ShowPickSphere,      SIGNAL(stateChanged(int)), this, SLOT(updatePickerMode()));
 
 connect(ui.actionViewRight,  SIGNAL(triggered()), this, SLOT(viewRight()));
 connect(ui.actionViewLeft,   SIGNAL(triggered()), this, SLOT(viewLeft()));
@@ -78,22 +87,27 @@ connect(ui.lineEditClipNX, SIGNAL(textChanged(QString)), this, SLOT(setClipNX(QS
 connect(ui.lineEditClipNY, SIGNAL(textChanged(QString)), this, SLOT(setClipNY(QString)));
 connect(ui.lineEditClipNZ, SIGNAL(textChanged(QString)), this, SLOT(setClipNZ(QString)));
 
+connect(ui.pushButtonClipPosX, SIGNAL(clicked()), this, SLOT(clipPosX()));
+connect(ui.pushButtonClipNegX, SIGNAL(clicked()), this, SLOT(clipNegX()));
+connect(ui.pushButtonClipPosY, SIGNAL(clicked()), this, SLOT(clipPosY()));
+connect(ui.pushButtonClipNegY, SIGNAL(clicked()), this, SLOT(clipNegY()));
+connect(ui.pushButtonClipPosZ, SIGNAL(clicked()), this, SLOT(clipPosZ()));
+connect(ui.pushButtonClipNegZ, SIGNAL(clicked()), this, SLOT(clipNegZ()));
+connect(ui.horizontalSliderClipOffset, SIGNAL(valueChanged(int)), this, SLOT(setClipOffsetFromSlider(int)));
+connect(ui.horizontalSliderClipOffset, SIGNAL(sliderPressed()),   this, SLOT(clipSliderPressed()));
+connect(ui.horizontalSliderClipOffset, SIGNAL(sliderReleased()),  this, SLOT(clipSliderReleased()));
+connect(ui.lineEditOffset, SIGNAL(textChanged(QString)), this, SLOT(setClipOffsetFromText(QString)));
+
 connect(ui.pushButtonMarkPosition, SIGNAL(clicked()), this, SLOT(markOutputLine()));
 
 connect(ui.actionCreateSurfaceMesh, SIGNAL(triggered()), this, SLOT(callCreateSurfaceMesh()));
-connect(ui.actionCreateBoundaryLayer, SIGNAL(triggered()), this, SLOT(callCreateBoundaryLayer()));
-connect(ui.actionDivideBoundaryLayer, SIGNAL(triggered()), this, SLOT(callDivideBoundaryLayer()));
-connect(ui.actionDeleteTetraVolumeGrid, SIGNAL(triggered()), this, SLOT(callDeleteTetras()));
-connect(ui.actionDeleteVolumeGrid, SIGNAL(triggered()), this, SLOT(callDeleteVolumeGrid()));
-connect(ui.actionFixSTL, SIGNAL(triggered()), this, SLOT(callFixSTL()));
 connect(ui.actionCreateVolumeMesh, SIGNAL(triggered()), this, SLOT(callCreateVolumeMesh()));
-connect(ui.actionSmoothVolumeGrid, SIGNAL(triggered()), this, SLOT(callSmoothVolumeGrid()));
+connect(ui.actionDivideBoundaryLayer, SIGNAL(triggered()), this, SLOT(callDivideBoundaryLayer()));
+connect(ui.actionFixSTL, SIGNAL(triggered()), this, SLOT(callFixSTL()));
 connect(ui.actionVtkReader, SIGNAL(triggered()), this, SLOT(callVtkReader()));
 connect(ui.actionPolyDataReader, SIGNAL(triggered()), this, SLOT(callPolyDataReader()));
 connect(ui.actionSetBoundaryCode, SIGNAL(triggered()), this, SLOT(callSetBoundaryCode()));
 connect(ui.actionFoamWriter, SIGNAL(triggered()), this, SLOT(callFoamWriter()));
-connect(ui.actionSimpleFoamWriter, SIGNAL(triggered()), this, SLOT(callSimpleFoamWriter()));
-connect(ui.actionFoamCaseWriter, SIGNAL(triggered()), this, SLOT(callFoamCaseWriter()));
 connect(ui.actionDeleteBadAspectTris, SIGNAL(triggered()), this, SLOT(callDeleteBadAspectTris()));
 connect(ui.actionDeletePickedCell, SIGNAL(triggered()), this, SLOT(callDeletePickedCell()));
 connect(ui.actionMergeNodes, SIGNAL(triggered()), this, SLOT(callMergeNodes()));
@@ -106,6 +120,7 @@ connect(ui.actionTransform, SIGNAL(triggered()), this, SLOT(callTransform()));
 connect(ui.actionExportCGNS, SIGNAL(triggered()), this, SLOT(callCgnsWriter()));
 connect(ui.actionUndo, SIGNAL(triggered()), this, SLOT(undo()));
 connect(ui.actionRedo, SIGNAL(triggered()), this, SLOT(redo()));
+connect(ui.actionUndoHistory, SIGNAL(triggered()), this, SLOT(undoHistory()));
 connect(ui.actionImportOpenFoamCase, SIGNAL(triggered()), this, SLOT(callImportOpenFoamCase()));
 connect(ui.actionReducedPolyDataReader, SIGNAL(triggered()), this, SLOT(callReducedPolyDataReader()));
 connect(ui.actionSurfaceMesher, SIGNAL(triggered()), this, SLOT(callSurfaceMesher()));
@@ -114,16 +129,12 @@ connect(ui.actionEliminateSmallBranches, SIGNAL(triggered()), this, SLOT(callEli
 connect(ui.actionSmoothAndSwapSurface, SIGNAL(triggered()), this, SLOT(callSmoothAndSwapSurface()));
 connect(ui.actionImportSeligAirfoil, SIGNAL(triggered()), this, SLOT(callSeligAirfoilReader()));
 connect(ui.actionImportBlenderFile, SIGNAL(triggered()), this, SLOT(callBlenderReader()));
+connect(ui.actionImportObjFile, SIGNAL(triggered()), this, SLOT(callObjReader()));
 connect(ui.actionExportBlenderFile, SIGNAL(triggered()), this, SLOT(callBlenderWriter()));
-connect(ui.actionMergeVolumes, SIGNAL(triggered()), this, SLOT(callMergeVolumes()));
 connect(ui.actionMirrorMesh, SIGNAL(triggered()), this, SLOT(callMirrorMesh()));
 connect(ui.actionCheckForOverlap, SIGNAL(triggered()), this, SLOT(callCheckForOverlap()));
-connect(ui.actionCreateHexCore, SIGNAL(triggered()), this, SLOT(callCreateHexCore()));
 connect(ui.actionFillPlane, SIGNAL(triggered()), this, SLOT(callFillPlane()));
-connect(ui.actionConvertToPolyMesh, SIGNAL(triggered()), this, SLOT(callConvertToPolyMesh()));
-connect(ui.actionCreateHexShellMesh, SIGNAL(triggered()), this, SLOT(callCreateHexShellMesh()));
-connect(ui.actionCreateHexIbMesh, SIGNAL(triggered()), this, SLOT(callCreateHexIbMesh()));
-connect(ui.actionRestrictToAvailableVolumeCells, SIGNAL(triggered()), this, SLOT(callRestrictToAvailableVolumeCells()));
+connect(ui.actionRepairSurface, SIGNAL(triggered()), this, SLOT(callRepairSurface()));
 connect(ui.actionMultiSolidAsciiStlReader, SIGNAL(triggered()), this, SLOT(callMultiSolidAsciiStlReader()));
 
 connect(ui.actionFixCADgeometry, SIGNAL(triggered()), this, SLOT(callFixCADGeometry()));

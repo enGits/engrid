@@ -30,6 +30,8 @@
 #include <QFileDialog>
 
 #include <iostream>
+#include <algorithm>
+#include <QTextStream>
 using namespace std;
 
 #include "math/mathvector.h"
@@ -40,11 +42,9 @@ using namespace std;
 
 #include <complex>
 
-#ifdef _MSC_VER
-#include <float.h>
-#define isnan(x) _isnan(x)
-#define isinf(x) !_finite(x)
-#endif
+#include <cmath>
+using std::isnan;
+using std::isinf;
 
 using namespace std;
 
@@ -219,8 +219,8 @@ template <class T>
 QVector <T> set2Vector(QSet <T> a_set, bool a_sort)
 {
   QVector <T> l_vector(a_set.size());
-  qCopy(a_set.begin(),a_set.end(),l_vector.begin());
-  if(a_sort) qSort(l_vector.begin(),l_vector.end());
+  std::copy(a_set.begin(),a_set.end(),l_vector.begin());
+  if(a_sort) std::sort(l_vector.begin(),l_vector.end());
   return(l_vector);
 }
 
@@ -229,7 +229,7 @@ QSet <T> vector2Set(QVector <T> a_vector, bool a_sort)
 {
   QSet <T> l_set;
   foreach(T element, a_vector) l_set.insert(element);
-  if(a_sort) qSort(l_set.begin(),l_set.end());
+  if(a_sort) std::sort(l_set.begin(),l_set.end());
   return(l_set);
 }
 

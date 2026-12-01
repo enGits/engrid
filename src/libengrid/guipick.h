@@ -28,6 +28,7 @@ class GuiPick;
 
 class GuiPick : public DialogOperation<Ui::GuiPick, Operation>
 {
+  EG_NOT_UNDOABLE   // picks a node or cell for the display
   
   Q_OBJECT;
   

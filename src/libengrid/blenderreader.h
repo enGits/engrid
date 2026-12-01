@@ -18,12 +18,16 @@
 // + along with enGrid. If not, see <http://www.gnu.org/licenses/>.       +
 // +                                                                      +
 // ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-
 #ifndef BLENDERREADER_H
 #define BLENDERREADER_H
 
 #include "iooperation.h"
 
+/**
+ * The reader of the Blender export (.begc): a named polygon soup. The import of the soup -- the merge of coincident
+ * nodes, the faces with no area, the polygons, the grid and the boundary conditions -- is shared with every reader
+ * of a named polygon soup (ObjReader) through readRaw / importFaces.
+ */
 class BlenderReader : public IOOperation
 {
 
@@ -35,6 +39,29 @@ private: // attributes
 protected: // methods
 
   virtual void operate();
+
+  /// the extension of the file name proposed in the dialog
+  virtual QString defaultExtension() { return "begc"; }
+
+  /**
+   * @brief read the file as it is
+   * @param nodes      the node coordinates
+   * @param faces      one entry per face: the part index first, then the 0-based node indices of the corners
+   * @param part_name  the name of every part (one boundary condition each)
+   */
+  virtual void readRaw(QVector<vec3_t> &nodes, QVector<QVector<int> > &faces, QVector<QString> &part_name);
+
+  /**
+   * @brief a hook between the merge of the nodes and the grid: a derived reader may split or rename parts here
+   * @param o2n  the merged node index of every raw node (two raw nodes with the same o2n are one node of the grid)
+   */
+  virtual void refineParts(const QVector<vec3_t> &nodes, QVector<QVector<int> > &faces, const QVector<int> &o2n, QVector<QString> &part_name) {}
+
+  /// a hook once the grid and the boundary conditions stand: what a derived reader adds to the case
+  virtual void finishImport() {}
+
+  /// the import shared by the readers of a named polygon soup
+  void importFaces(QVector<vec3_t> &nodes, QVector<QVector<int> > &faces, QVector<QString> &part_name);
 
 
 protected: // attributes

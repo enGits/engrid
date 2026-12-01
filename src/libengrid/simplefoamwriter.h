@@ -69,10 +69,12 @@ protected: // methods
   void writeNeighbour();
   void writeBoundary(int faces_offset = 0);
   
-  void operateOnGivenFileName();
   virtual void operate();
   
 public: // methods
+
+  /// write to the directory set with setFileName() -- no dialog (batch mode)
+  void operateOnGivenFileName();
   
   SimpleFoamWriter();
   virtual ~SimpleFoamWriter() {}

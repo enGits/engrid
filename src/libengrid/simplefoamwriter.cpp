@@ -20,6 +20,7 @@
 // ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 
 #include "simplefoamwriter.h"
+#include "foamwriter.h"
 #include "engrid.h"
 #include "guimainwindow.h"
 
@@ -98,7 +99,8 @@ void SimpleFoamWriter::addFace(face_t F)
 
 void SimpleFoamWriter::createFaces()
 {
-  l2g_t cells = getPartCells();
+  l2g_t cells  = getPartCells();
+  g2l_t _nodes = getPartLocalNodes();  // face nodes are written as partition-local ids (see writePoints)
 
   m_LFaces.clear();
   EG_VTKDCC(vtkIntArray, cell_code,   m_Grid, "cell_code");
@@ -115,53 +117,85 @@ void SimpleFoamWriter::createFaces()
       m_Eg2Of[id_cell] = Nvol++;
       {      
         face_t F(3,id_cell,getNeigh(i_cells,0));
-        F.node[0] = pts[2]; F.node[1] = pts[1]; F.node[2] = pts[0];
+        F.node[0] = _nodes[pts[2]]; F.node[1] = _nodes[pts[1]]; F.node[2] = _nodes[pts[0]];
         addFace(F);
       }
       {
         face_t F(3,id_cell,getNeigh(i_cells,1));
-        F.node[0] = pts[0]; F.node[1] = pts[1]; F.node[2] = pts[3];
+        F.node[0] = _nodes[pts[0]]; F.node[1] = _nodes[pts[1]]; F.node[2] = _nodes[pts[3]];
         addFace(F);
       }
       {
         face_t F(3,id_cell,getNeigh(i_cells,2));
-        F.node[0] = pts[0]; F.node[1] = pts[3]; F.node[2] = pts[2];
+        F.node[0] = _nodes[pts[0]]; F.node[1] = _nodes[pts[3]]; F.node[2] = _nodes[pts[2]];
         addFace(F);
       }
       {
         face_t F(3,id_cell,getNeigh(i_cells,3));
-        F.node[0] = pts[1]; F.node[1] = pts[2]; F.node[2] = pts[3];
+        F.node[0] = _nodes[pts[1]]; F.node[1] = _nodes[pts[2]]; F.node[2] = _nodes[pts[3]];
         addFace(F);
       }
     }
     
+    // pyramids (VTK face order: the base 0-1-2-3, then 0-1-4, 1-2-4, 2-3-4, 3-0-4; the base is wound toward the
+    // apex, so it is reversed here like the base of a tetrahedron)
+    //
+    if (type_cell == VTK_PYRAMID) {
+      m_Eg2Of[id_cell] = Nvol++;
+      {
+        face_t F(4,id_cell,getNeigh(i_cells,0));
+        F.node[0] = _nodes[pts[3]]; F.node[1] = _nodes[pts[2]]; F.node[2] = _nodes[pts[1]]; F.node[3] = _nodes[pts[0]];
+        addFace(F);
+      }
+      {
+        face_t F(3,id_cell,getNeigh(i_cells,1));
+        F.node[0] = _nodes[pts[0]]; F.node[1] = _nodes[pts[1]]; F.node[2] = _nodes[pts[4]];
+        addFace(F);
+      }
+      {
+        face_t F(3,id_cell,getNeigh(i_cells,2));
+        F.node[0] = _nodes[pts[1]]; F.node[1] = _nodes[pts[2]]; F.node[2] = _nodes[pts[4]];
+        addFace(F);
+      }
+      {
+        face_t F(3,id_cell,getNeigh(i_cells,3));
+        F.node[0] = _nodes[pts[2]]; F.node[1] = _nodes[pts[3]]; F.node[2] = _nodes[pts[4]];
+        addFace(F);
+      }
+      {
+        face_t F(3,id_cell,getNeigh(i_cells,4));
+        F.node[0] = _nodes[pts[3]]; F.node[1] = _nodes[pts[0]]; F.node[2] = _nodes[pts[4]];
+        addFace(F);
+      }
+    }
+
     // prisms
     //
     if (type_cell == VTK_WEDGE) {
       m_Eg2Of[id_cell] = Nvol++;
       {
         face_t F(3,id_cell,getNeigh(i_cells,0));
-        F.node[0] = pts[0]; F.node[1] = pts[1]; F.node[2] = pts[2];
+        F.node[0] = _nodes[pts[0]]; F.node[1] = _nodes[pts[1]]; F.node[2] = _nodes[pts[2]];
         addFace(F);
       }
       {
         face_t F(3,id_cell,getNeigh(i_cells,1));
-        F.node[0] = pts[3]; F.node[1] = pts[5]; F.node[2] = pts[4];
+        F.node[0] = _nodes[pts[3]]; F.node[1] = _nodes[pts[5]]; F.node[2] = _nodes[pts[4]];
         addFace(F);
       }
       {
         face_t F(4,id_cell,getNeigh(i_cells,2));
-        F.node[0] = pts[3]; F.node[1] = pts[4]; F.node[2] = pts[1]; F.node[3] = pts[0];
+        F.node[0] = _nodes[pts[3]]; F.node[1] = _nodes[pts[4]]; F.node[2] = _nodes[pts[1]]; F.node[3] = _nodes[pts[0]];
         addFace(F);
       }
       {
         face_t F(4,id_cell,getNeigh(i_cells,3));
-        F.node[0] = pts[1]; F.node[1] = pts[4]; F.node[2] = pts[5]; F.node[3] = pts[2];
+        F.node[0] = _nodes[pts[1]]; F.node[1] = _nodes[pts[4]]; F.node[2] = _nodes[pts[5]]; F.node[3] = _nodes[pts[2]];
         addFace(F);
       }
       {
         face_t F(4,id_cell,getNeigh(i_cells,4));
-        F.node[0] = pts[0]; F.node[1] = pts[2]; F.node[2] = pts[5]; F.node[3] = pts[3];
+        F.node[0] = _nodes[pts[0]]; F.node[1] = _nodes[pts[2]]; F.node[2] = _nodes[pts[5]]; F.node[3] = _nodes[pts[3]];
         addFace(F);
       }
     }
@@ -172,40 +206,40 @@ void SimpleFoamWriter::createFaces()
       m_Eg2Of[id_cell] = Nvol++;
       {
         face_t F(4,id_cell,getNeigh(i_cells,0),0);
-        F.node[0] = pts[3]; F.node[1] = pts[2]; F.node[2] = pts[1]; F.node[3] = pts[0];
+        F.node[0] = _nodes[pts[3]]; F.node[1] = _nodes[pts[2]]; F.node[2] = _nodes[pts[1]]; F.node[3] = _nodes[pts[0]];
         addFace(F);
       }
       {
         face_t F(4,id_cell,getNeigh(i_cells,1),0);
-        F.node[0] = pts[4]; F.node[1] = pts[5]; F.node[2] = pts[6]; F.node[3] = pts[7];
+        F.node[0] = _nodes[pts[4]]; F.node[1] = _nodes[pts[5]]; F.node[2] = _nodes[pts[6]]; F.node[3] = _nodes[pts[7]];
         addFace(F);
       }
       {
         face_t F(4,id_cell,getNeigh(i_cells,2),0);
-        F.node[0] = pts[0]; F.node[1] = pts[1]; F.node[2] = pts[5]; F.node[3] = pts[4];
+        F.node[0] = _nodes[pts[0]]; F.node[1] = _nodes[pts[1]]; F.node[2] = _nodes[pts[5]]; F.node[3] = _nodes[pts[4]];
         addFace(F);
       }
       {
         face_t F(4,id_cell,getNeigh(i_cells,3),0);
-        F.node[0] = pts[3]; F.node[1] = pts[7]; F.node[2] = pts[6]; F.node[3] = pts[2];
+        F.node[0] = _nodes[pts[3]]; F.node[1] = _nodes[pts[7]]; F.node[2] = _nodes[pts[6]]; F.node[3] = _nodes[pts[2]];
         addFace(F);
       }
       {
         face_t F(4,id_cell,getNeigh(i_cells,4),0);
-        F.node[0] = pts[0]; F.node[1] = pts[4]; F.node[2] = pts[7]; F.node[3] = pts[3];
+        F.node[0] = _nodes[pts[0]]; F.node[1] = _nodes[pts[4]]; F.node[2] = _nodes[pts[7]]; F.node[3] = _nodes[pts[3]];
         addFace(F);
       }
       {
         face_t F(4,id_cell,getNeigh(i_cells,5),0);
-        F.node[0] = pts[1]; F.node[1] = pts[2]; F.node[2] = pts[6]; F.node[3] = pts[5];
+        F.node[0] = _nodes[pts[1]]; F.node[1] = _nodes[pts[2]]; F.node[2] = _nodes[pts[6]]; F.node[3] = _nodes[pts[5]];
         addFace(F);
       }
     }
   }
   
   m_Faces.resize(m_LFaces.size());
-  qCopy(m_LFaces.begin(), m_LFaces.end(), m_Faces.begin());
-  qSort(m_Faces);
+  std::copy(m_LFaces.begin(), m_LFaces.end(), m_Faces.begin());
+  std::sort(m_Faces.begin(), m_Faces.end());
   
 }
 
@@ -235,8 +269,8 @@ void SimpleFoamWriter::writePoints()
   f << "}\n\n";
   f << "// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //\n\n";
   f << nodes.size() << "\n(\n";
-  foreach(int i_nodes, nodes) {
-    vtkIdType id_node = nodes[i_nodes];
+  for (int i_nodes = 0; i_nodes < nodes.size(); ++i_nodes) {
+    vtkIdType id_node = nodes[i_nodes];  // partition-local order; faces reference these local indices
     vec3_t x;
     m_Grid->GetPoint(id_node,x.data());
     f.setRealNumberPrecision(16);
@@ -400,7 +434,7 @@ void SimpleFoamWriter::writeBoundary(int faces_offset)
     patch[N_bc] = P;
     ++N_bc;
   }
-  qSort(patch);
+  std::sort(patch.begin(), patch.end());
   foreach (patch_t P, patch) {
     BoundaryCondition BC = getBC(P.bc);
     QString num;
@@ -456,6 +490,7 @@ void SimpleFoamWriter::operateOnGivenFileName()
     writeOwner();
     writeNeighbour();
     writeBoundary();
+    FoamWriter::touchFoamFile(getFileName());
   }
 }
 
@@ -492,6 +527,7 @@ void SimpleFoamWriter::operate()
       writeOwner();
       writeNeighbour();
       writeBoundary();
+      FoamWriter::touchFoamFile(getFileName());
     }
   } catch (Error err) {
     err.display();

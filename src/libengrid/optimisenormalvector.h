@@ -46,6 +46,7 @@ public:
 
   void addFace(vec3_t n);
   void addConstraint(vec3_t n);
+  bool hasConstraints() const { return m_Constraints.size() > 0; }
   vec3_t operator()(vec3_t n);
 
 };

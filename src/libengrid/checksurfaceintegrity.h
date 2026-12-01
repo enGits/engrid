@@ -25,6 +25,7 @@
 
 class CheckSurfaceIntegrity : public SurfaceOperation
 {
+  EG_NOT_UNDOABLE   // a check
 
 private:
 

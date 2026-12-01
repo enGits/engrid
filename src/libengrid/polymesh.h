@@ -26,8 +26,9 @@ class PolyMesh;
 #include "egvtkobject.h"
 #include "meshpartition.h"
 #include "eghashset.h"
+#include "facemesh.h"
 
-class PolyMesh : public EgVtkObject
+class PolyMesh : public EgVtkObject, public FaceMesh
 {
 
   friend class PolyMolecule;

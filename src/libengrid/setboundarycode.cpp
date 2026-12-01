@@ -29,7 +29,6 @@ SetBoundaryCode::SetBoundaryCode()
   m_NewBoundaryCode = 1;
   m_OldBoundaryCode = -1;
   setSurfaceIteration();
-  setQuickSave(true);
 }
 
 void SetBoundaryCode::pass1()

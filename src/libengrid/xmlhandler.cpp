@@ -44,6 +44,69 @@ QString escapeXmlText(const QString &text)
   return out;
 }
 
+/**
+ * Sections holding text the user typed (currently the edge length rules) are written
+ * back character by character. Their operators are stored as |AND| / |OR| / |NOT| / |FEATURE| rather
+ * than <AND> / <OR> / <NOT> / <FEATURE>, so that the file is valid XML and the text can be written
+ * verbatim; everything above this file keeps working with the angle brackets.
+ */
+static const char *verbatim_attribute = "verbatim";
+
+static bool isVerbatimSection(const QDomElement &element)
+{
+  return element.tagName().toLower() == "rules";
+}
+
+static QString encodeRuleOperators(QString text)
+{
+  text.replace("<AND>",     "|AND|");
+  text.replace("<OR>",      "|OR|");
+  text.replace("<NOT>",     "|NOT|");
+  text.replace("<FEATURE>", "|FEATURE|");
+  return escapeXmlText(text);   // anything else the user typed stays well formed
+}
+
+static QString decodeRuleOperators(QString text)
+{
+  text.replace("|AND|",     "<AND>");
+  text.replace("|OR|",      "<OR>");
+  text.replace("|NOT|",     "<NOT>");
+  text.replace("|FEATURE|", "<FEATURE>");
+  return text;
+}
+
+/**
+ * Bring the verbatim sections of a freshly parsed document into the form the rest of
+ * enGrid expects: operators as <AND> / <OR>, and the text as the user typed it.
+ *
+ * A file written by an older enGrid carries the indentation of the XML writer inside
+ * the text, and that indentation is not the user's. It is removed here, once, while the
+ * document is loaded. From then on the section is marked verbatim and is kept exactly.
+ */
+static void normaliseVerbatimSections(QDomDocument &doc)
+{
+  QDomNodeList elements = doc.elementsByTagName("rules");
+  for (int i = 0; i < elements.count(); ++i) {
+    QDomElement element = elements.at(i).toElement();
+    if (element.isNull()) {
+      continue;
+    }
+    QString text = decodeRuleOperators(element.text());
+    if (!element.hasAttribute(verbatim_attribute)) {
+      // written by an older enGrid: drop the writer's own layout
+      QStringList lines = text.trimmed().split('\n');
+      for (int j = 0; j < lines.size(); ++j) {
+        lines[j] = lines[j].trimmed();
+      }
+      text = lines.join("\n");
+    }
+    while (element.hasChildNodes()) {
+      element.removeChild(element.firstChild());
+    }
+    element.appendChild(doc.createTextNode(text));
+  }
+}
+
 QString escapeXmlSections(const QString &xml, const QStringList &tags)
 {
   QString out = xml;
@@ -123,6 +186,8 @@ bool XmlHandler::openXml(QString file_name) {
     }
   }
 
+  normaliseVerbatimSections(m_XmlDoc);
+
   // initialize m_DomNode
   resetToTopNode();
 
@@ -139,6 +204,14 @@ QString XmlHandler::nodeToString(QDomNode node, int level)
   QString txt = "";
   if (node.isElement()) {
     QDomElement elem = node.toElement();
+    if (isVerbatimSection(elem)) {
+      // the tags hug the text, so that nothing of the file's own layout ends up inside
+      // the content when the case is read back
+      txt += indent_txt + "<" + elem.tagName() + " " + verbatim_attribute + "=\"1\">";
+      txt += encodeRuleOperators(elem.text());
+      txt += "</" + elem.tagName() + ">\n";
+      return txt;
+    }
     txt += indent_txt + "<" + elem.tagName() + ">\n";
     QDomNodeList children = node.childNodes();
     for (int i = 0; i < children.count(); ++i) {
@@ -165,7 +238,7 @@ bool XmlHandler::saveXml(QString file_name)
     QFile xml_file(file_name);
     xml_file.open(QIODevice::WriteOnly | QIODevice::Text);
     QTextStream f(&xml_file);
-    f << buffer << endl;
+    f << buffer << Qt::endl;
     xml_file.close();
     return(true);
   }
@@ -173,7 +246,7 @@ bool XmlHandler::saveXml(QString file_name)
 }
 
 QString XmlHandler::getXmlSection(QString name) {
-  QStringList tags = name.toLower().split(tr("/"), QString::SkipEmptyParts);
+  QStringList tags = name.toLower().split(tr("/"), Qt::SkipEmptyParts);
   QDomElement element = m_XmlDoc.documentElement();
   bool found = true;
   QString section_text = tr("");
@@ -202,7 +275,7 @@ QString XmlHandler::getXmlSection(QString name) {
 }
 
 void XmlHandler::setXmlSection(QString name, QString contents) {
-  QStringList tags = name.toLower().split(tr("/"), QString::SkipEmptyParts);
+  QStringList tags = name.toLower().split(tr("/"), Qt::SkipEmptyParts);
   QDomElement element = m_XmlDoc.documentElement();
   try {
     foreach(QString tag, tags) {
@@ -322,4 +395,32 @@ void XmlHandler::resetXmlDoc() {
   m_XmlDoc.clear();
   QDomElement root = m_XmlDoc.createElement(m_TagName);
   m_XmlDoc.appendChild(root);
+}
+
+QString XmlHandler::toBuffer()
+{
+  QDomNodeList cases = m_XmlDoc.elementsByTagName("engridcase");
+  if (cases.count() == 1) {
+    return nodeToString(cases.at(0), 0);
+  }
+  return m_XmlDoc.toString(1);
+}
+
+bool XmlHandler::fromBuffer(QString buffer)
+{
+  QString error_msg;
+  int error_line = 0;
+  int error_column = 0;
+  QDomDocument doc;
+  if (!doc.setContent(buffer, false, &error_msg, &error_line, &error_column)) {
+    QString repaired = escapeXmlSections(buffer, QStringList() << "rules");
+    if (repaired == buffer || !doc.setContent(repaired, false, &error_msg, &error_line, &error_column)) {
+      qWarning() << tr("Error parsing the XML buffer: %1 (line %2, column %3)").arg(error_msg).arg(error_line).arg(error_column);
+      return false;
+    }
+  }
+  m_XmlDoc = doc;
+  normaliseVerbatimSections(m_XmlDoc);
+  resetToTopNode();
+  return true;
 }

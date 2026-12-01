@@ -26,8 +26,6 @@
 IOOperation::IOOperation()
 {
   EG_TYPENAME;
-  setResetOperationCounter(true);
-  setQuickSave(true);
   m_FileName = "";
   m_FileNameSet = false;
 }
@@ -59,6 +57,7 @@ void IOOperation::readInputFileName(QString default_filename, bool reset)
       GuiMainWindow::setCwd(QFileInfo(m_FileName).absolutePath());
       GuiMainWindow::setUnsaved(true);
       GuiMainWindow::pointer()->setFilename(m_FileName);
+      GuiMainWindow::pointer()->undoClear();   // a new case: the history of the previous one goes
       if (reset) {
         GuiMainWindow::pointer()->resetXmlDoc();
       }
@@ -79,7 +78,7 @@ void IOOperation::readOutputFileName(QString default_filename)
   QFileDialog dialog(NULL, "write file", GuiMainWindow::getCwd(), m_FormatTxt);
   dialog.selectFile(default_filename);
   dialog.setAcceptMode(QFileDialog::AcceptSave);
-  dialog.setConfirmOverwrite(true);
+  dialog.setOption(QFileDialog::DontConfirmOverwrite, false);
   if (dialog.exec()) {
     QStringList selected_files = dialog.selectedFiles();
     m_FileName = selected_files[0];

@@ -38,8 +38,15 @@ public: // methods
   void setType(error_t a_type);
   void setText(QString a_text);
   void display();
+  QString getText() const { return text; }
+
+  /// batch mode: display() rethrows instead of opening a message box
+  static void setBatchMode(bool on);
+  static bool batchMode();
   
 private: // attributes
+
+  static bool s_BatchMode;
     
   error_t type;
   QString text;

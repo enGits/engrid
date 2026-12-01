@@ -19,6 +19,16 @@
 // +                                                                      +
 // ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 #include "guimainwindow.h"
+
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QFontDatabase>
+#include <QLabel>
+#include <QListWidget>
+#include <QPushButton>
+#include <QVBoxLayout>
+#include <QThread>
+#include "edgelengthsourcemanager.h"
 #include "engrid.h"
 #include "guiselectboundarycodes.h"
 #include "guiimproveaspectratio.h"
@@ -28,6 +38,7 @@
 
 #include "vtkEgPolyDataToUnstructuredGridFilter.h"
 #include "stlreader.h"
+#include "surfacehealthreport.h"
 #include "gmshreader.h"
 #include "gmshwriter.h"
 #include "neutralwriter.h"
@@ -78,6 +89,7 @@ using namespace GeometryTools;
 
 #include "guisettingsviewer.h"
 #include "guitransform.h"
+#include "featuretree.h"
 #include "egvtkinteractorstyle.h"
 #include "showinfo.h"
 #include "engrid_version.h"
@@ -87,13 +99,14 @@ using namespace GeometryTools;
 QString GuiMainWindow::m_cwd = ".";
 QSettings GuiMainWindow::m_qset("enGits", QString("enGrid-") + ENGRID_VERSION_STRING);
 GuiMainWindow* GuiMainWindow::THIS = NULL;
+bool GuiMainWindow::m_BatchMode = false;
 QMutex GuiMainWindow::m_Mutex;
 bool GuiMainWindow::m_UnSaved = true;
 
 GuiMainWindow::GuiMainWindow() : QMainWindow(NULL)
 {
   setupGuiMainWindow();
-  if(m_open_last) {
+  if(m_open_last && !m_BatchMode) {
     if(m_qset.contains("LatestFile")) {
 //       qDebug()<<"Opening latest";
       open(m_qset.value("LatestFile").toString());
@@ -109,6 +122,7 @@ GuiMainWindow::GuiMainWindow(QString file_name) : QMainWindow(NULL)
 
 void GuiMainWindow::setupGuiMainWindow()
 {
+  m_SourceDisplay = NULL;
   //QMenuBar *menubar = new QMenuBar(0);
   ui.setupUi(this);
 #ifdef __APPLE__
@@ -144,9 +158,8 @@ void GuiMainWindow::setupGuiMainWindow()
 
   setupVtk();
 
-  resetOperationCounter();//clears undo/redo list and disables undo/redo
   m_CurrentFilename = "untitled.egc";
-  setWindowTitle(m_CurrentFilename + " - enGrid - " + QString("%1").arg(m_CurrentOperation) );
+  setWindowTitle(m_CurrentFilename + " - enGrid");
   setUnsaved(true);
 
   m_StatusInfoLabel = new QLabel(this);
@@ -165,7 +178,9 @@ void GuiMainWindow::setupGuiMainWindow()
   ui.label_node_cell_info->setText(txt);
 
   m_OriginalCoutBuffer = cout.rdbuf();
-  cout.rdbuf(&m_CoutBuffer);
+  if (!m_BatchMode) {
+    cout.rdbuf(&m_CoutBuffer);
+  }
   m_Log = true;
 
   m_Busy = false;
@@ -173,6 +188,16 @@ void GuiMainWindow::setupGuiMainWindow()
   setPickMode(true,true);
   m_PickedPoint = -1;
   m_PickedCell = -1;
+
+  m_ClipBBoxCentre = vec3_t(0, 0, 0);
+  m_ClipNormal     = vec3_t(1, 0, 0);
+  m_ClipAxisExtent = 1.0;
+  m_ClipDragging   = false;
+  m_ClipPreview    = false;
+  m_ClipSettleTimer = new QTimer(this);
+  m_ClipSettleTimer->setSingleShot(true);
+  m_ClipSettleTimer->setInterval(400);
+  connect(m_ClipSettleTimer, SIGNAL(timeout()), this, SLOT(clipSettleTimerFired()));
 
   updateStatusBar();
 
@@ -184,13 +209,13 @@ void GuiMainWindow::setupGuiMainWindow()
 
   bool exp_features=false;
   getSet("General","enable experimental features",false,exp_features);
-  getSet("General","enable undo+redo",false,m_undo_redo_enabled);
-  bool undo_redo_mode;
-  getSet("General","use RAM for undo+redo operations",false,undo_redo_mode);
+  // the undo history (the two switches of the old, never finished file-based undo go)
+  m_qset.remove("bool/enable undo+redo");
+  m_qset.remove("bool/use RAM for undo+redo operations");
+  applyUndoSettings();
   getSet("General", "open last used file on startup", false, m_open_last);
 
   ui.actionMirrorMesh->setEnabled(exp_features);
-  ui.actionCreateHexCore->setEnabled(exp_features);
   ui.actionImportFluentCase->setEnabled(exp_features);
 
   m_ReferenceSize=0.2;
@@ -240,6 +265,7 @@ void GuiMainWindow::setupGuiMainWindow()
   connect(m_EscAction, SIGNAL(triggered()), this, SLOT(onEsc()));
 
   m_UniCadInterface = NULL;
+  m_FeatureTree     = NULL;
 }
 //end of GuiMainWindow::GuiMainWindow() : QMainWindow(NULL)
 
@@ -250,6 +276,17 @@ void GuiMainWindow::pluginCalled()
     Operation *operation = m_PluginOperations[action];
     operation->operator()();
   }
+}
+
+bool GuiMainWindow::loadSettingsXml(QString file_name)
+{
+  if (!m_XmlHandler->openXml(file_name)) {
+    return false;
+  }
+  m_SettingsDirectory = QFileInfo(file_name).absolutePath();
+  openBC();
+  openPhysicalBoundaryConditions();
+  return true;
 }
 
 void GuiMainWindow::resetXmlDoc()
@@ -266,7 +303,52 @@ GuiMainWindow::~GuiMainWindow()
 
   cout.rdbuf(m_OriginalCoutBuffer);
 
+  foreach (vtkActor *actor, m_SourceActors) {
+    actor->Delete();
+  }
+  delete m_SourceDisplay;
   delete m_XmlHandler;
+}
+
+void GuiMainWindow::updateSourceActors()
+{
+  bool    show = ui.checkBoxSources->isChecked();
+  QString text = getXmlSection("engrid/sources");
+  if (show && (text != m_SourceActorsText || (m_SourceActors.isEmpty() && !text.trimmed().isEmpty()))) {
+    foreach (vtkActor *actor, m_SourceActors) {
+      getRenderer()->RemoveActor(actor);
+      actor->Delete();
+    }
+    m_SourceActors.clear();
+    if (!m_SourceDisplay) {
+      m_SourceDisplay = new EdgeLengthSourceManager;
+    }
+    m_SourceDisplay->clear();
+    m_SourceDisplay->read();
+    foreach (EdgeLengthSource *source, m_SourceDisplay->sources()) {
+      vtkSmartPointer<vtkPolyData> surface = source->displaySurface();
+      if (!surface) {
+        continue;
+      }
+      vtkPolyDataMapper *mapper = vtkPolyDataMapper::New();
+      mapper->SetInputData(surface);
+      mapper->ScalarVisibilityOff();
+      vtkActor *actor = vtkActor::New();
+      actor->SetMapper(mapper);
+      mapper->Delete();
+      actor->GetProperty()->SetColor(1.0, 0.65, 0.2);
+      actor->GetProperty()->SetRepresentationToSurface();
+      actor->GetProperty()->EdgeVisibilityOff();
+      actor->SetPickable(0);
+      getRenderer()->AddActor(actor);
+      m_SourceActors.append(actor);
+    }
+    m_SourceActorsText = text;
+  }
+  foreach (vtkActor *actor, m_SourceActors) {
+    actor->GetProperty()->SetOpacity(ui.doubleSpinBoxSourceOpacity->value());
+    actor->SetVisibility(show ? 1 : 0);
+  }
 }
 
 void GuiMainWindow::setupVtk()
@@ -446,19 +528,61 @@ void GuiMainWindow::setupVtk()
   m_PointPicker = vtkPointPicker::New();
 
   m_PickSphere->SetRadius(0.25); //in case the user starts picking points instead of cells
+  m_PickSphere->SetThetaResolution(16);
+  m_PickSphere->SetPhiResolution(16);
   m_PickMapper->SetInputConnection(m_PickSphere->GetOutputPort());
   m_PickActor->SetMapper(m_PickMapper);
   m_PickActor->GetProperty()->SetRepresentationToSurface();
   m_PickActor->GetProperty()->SetColor(0,0,1);
   m_PickActor->VisibilityOff();
+  m_PickActor->PickableOff();   // otherwise the marker is picked instead of the surface underneath it
   getRenderer()->AddActor(m_PickActor);
+
+  // the clip plane shown while the offset slider is touched: a transparent square, sized and placed when the preview
+  // starts, moved with every tick, removed when it ends (enterClipPreview / setClipOffsetFromSlider / leaveClipPreview)
+  m_ClipPlaneSource = vtkPlaneSource::New();
+  m_ClipPlaneMapper = vtkPolyDataMapper::New();
+  m_ClipPlaneActor  = vtkActor::New();
+  m_ClipPlaneMapper->SetInputConnection(m_ClipPlaneSource->GetOutputPort());
+  m_ClipPlaneMapper->ScalarVisibilityOff();
+  m_ClipPlaneActor->SetMapper(m_ClipPlaneMapper);
+  m_ClipPlaneActor->GetProperty()->SetColor(0.3, 0.6, 1.0);
+  m_ClipPlaneActor->GetProperty()->SetOpacity(0.3);
+  m_ClipPlaneActor->GetProperty()->SetAmbient(0.6);
+  m_ClipPlaneActor->GetProperty()->SetDiffuse(0.4);
+  m_ClipPlaneActor->GetProperty()->LightingOff();
+  m_ClipPlaneActor->PickableOff();
 
   vtkCallbackCommand *cbc = vtkCallbackCommand::New();
   cbc->SetCallback(pickCallBack);
 
   m_CellPicker->AddObserver(vtkCommand::EndPickEvent, cbc);
   m_PointPicker->AddObserver(vtkCommand::EndPickEvent, cbc);
+
+  // keep the pick marker at a fixed size on screen while the camera moves
+  vtkCallbackCommand *rcb = vtkCallbackCommand::New();
+  rcb->SetCallback(renderCallBack);
+  getRenderer()->AddObserver(vtkCommand::StartEvent, rcb);
+  rcb->Delete();
+
   m_PickedObject = 0;
+
+  // 'n' key: pick nearest node and print diagnostic info
+  vtkCallbackCommand *nkc = vtkCallbackCommand::New();
+  nkc->SetCallback(nodeKeyCallBack);
+  nkc->SetClientData(this);
+  getInteractor()->AddObserver(vtkCommand::CharEvent, nkc, 0.5);
+  nkc->Delete();
+
+  // orientation axes marker (bottom-left corner)
+  vtkAxesActor* axesActor = vtkAxesActor::New();
+  m_OrientationWidget = vtkOrientationMarkerWidget::New();
+  m_OrientationWidget->SetOrientationMarker(axesActor);
+  m_OrientationWidget->SetInteractor(getInteractor());
+  m_OrientationWidget->SetViewport(0.0, 0.0, 0.15, 0.15);
+  m_OrientationWidget->SetEnabled(1);
+  m_OrientationWidget->InteractiveOff();
+  axesActor->Delete();
 
   viewFront();
 
@@ -504,7 +628,7 @@ void GuiMainWindow::exit()
 
 vtkRenderWindow* GuiMainWindow::getRenderWindow()
 {
-  return ui.centralwidget->GetRenderWindow();
+  return ui.centralwidget->renderWindow();
 }
 
 vtkRenderer* GuiMainWindow::getRenderer()
@@ -514,7 +638,7 @@ vtkRenderer* GuiMainWindow::getRenderer()
 
 QVTKInteractor* GuiMainWindow::getInteractor()
 {
-  return ui.centralwidget->GetInteractor();
+  return ui.centralwidget->interactor();
 }
 
 QString GuiMainWindow::getCwd()
@@ -606,6 +730,186 @@ void GuiMainWindow::setClipNZ(const QString &txt)
   m_ExtrPolyhedra->Setnz(txt.toDouble());
 }
 
+void GuiMainWindow::setClipOrigin(vec3_t x)
+{
+  vtkEgExtractVolumeCells *extr[5] = { m_ExtrTetras, m_ExtrPyramids, m_ExtrWedges, m_ExtrHexes, m_ExtrPolyhedra };
+  for (int i = 0; i < 5; ++i) {
+    extr[i]->Setx(x[0]);
+    extr[i]->Sety(x[1]);
+    extr[i]->Setz(x[2]);
+  }
+}
+
+void GuiMainWindow::setClipNormal(vec3_t n)
+{
+  vtkEgExtractVolumeCells *extr[5] = { m_ExtrTetras, m_ExtrPyramids, m_ExtrWedges, m_ExtrHexes, m_ExtrPolyhedra };
+  for (int i = 0; i < 5; ++i) {
+    extr[i]->Setnx(n[0]);
+    extr[i]->Setny(n[1]);
+    extr[i]->Setnz(n[2]);
+  }
+}
+
+void GuiMainWindow::applyQuickClip(vec3_t normal)
+{
+  if (m_Grid->GetNumberOfPoints() == 0) {
+    return;
+  }
+
+  double bounds[6];
+  m_Grid->GetBounds(bounds);
+  m_ClipBBoxCentre = vec3_t(0.5*(bounds[0]+bounds[1]), 0.5*(bounds[2]+bounds[3]), 0.5*(bounds[4]+bounds[5]));
+  m_ClipNormal = normal;
+
+  // compute half-extent along the chosen axis
+  double dx = fabs(normal[0]) * 0.5*(bounds[1] - bounds[0]);
+  double dy = fabs(normal[1]) * 0.5*(bounds[3] - bounds[2]);
+  double dz = fabs(normal[2]) * 0.5*(bounds[5] - bounds[4]);
+  m_ClipAxisExtent = dx + dy + dz;
+
+  // block signals on lineEdits to avoid recursive updates
+  ui.lineEditClipX->blockSignals(true);
+  ui.lineEditClipY->blockSignals(true);
+  ui.lineEditClipZ->blockSignals(true);
+  ui.lineEditClipNX->blockSignals(true);
+  ui.lineEditClipNY->blockSignals(true);
+  ui.lineEditClipNZ->blockSignals(true);
+  ui.lineEditOffset->blockSignals(true);
+  ui.horizontalSliderClipOffset->blockSignals(true);
+
+  ui.lineEditClipX->setText(QString::number(m_ClipBBoxCentre[0]));
+  ui.lineEditClipY->setText(QString::number(m_ClipBBoxCentre[1]));
+  ui.lineEditClipZ->setText(QString::number(m_ClipBBoxCentre[2]));
+  ui.lineEditClipNX->setText(QString::number(m_ClipNormal[0]));
+  ui.lineEditClipNY->setText(QString::number(m_ClipNormal[1]));
+  ui.lineEditClipNZ->setText(QString::number(m_ClipNormal[2]));
+  ui.lineEditOffset->setText("0");
+  ui.horizontalSliderClipOffset->setValue(0);
+
+  ui.lineEditClipX->blockSignals(false);
+  ui.lineEditClipY->blockSignals(false);
+  ui.lineEditClipZ->blockSignals(false);
+  ui.lineEditClipNX->blockSignals(false);
+  ui.lineEditClipNY->blockSignals(false);
+  ui.lineEditClipNZ->blockSignals(false);
+  ui.lineEditOffset->blockSignals(false);
+  ui.horizontalSliderClipOffset->blockSignals(false);
+
+  // apply to all extractors
+  setClipOrigin(m_ClipBBoxCentre);
+  setClipNormal(m_ClipNormal);
+
+  ui.checkBoxClip->setChecked(true);
+  forceUpdateActors();
+}
+
+void GuiMainWindow::clipPosX() { applyQuickClip(vec3_t( 1, 0, 0)); }
+void GuiMainWindow::clipNegX() { applyQuickClip(vec3_t(-1, 0, 0)); }
+void GuiMainWindow::clipPosY() { applyQuickClip(vec3_t( 0, 1, 0)); }
+void GuiMainWindow::clipNegY() { applyQuickClip(vec3_t( 0,-1, 0)); }
+void GuiMainWindow::clipPosZ() { applyQuickClip(vec3_t( 0, 0, 1)); }
+void GuiMainWindow::clipNegZ() { applyQuickClip(vec3_t( 0, 0,-1)); }
+
+void GuiMainWindow::setClipOffsetFromSlider(int sliderValue)
+{
+  // only user moves arrive here (every programmatic setValue blocks the signals): the preview follows the slider, the
+  // clipped volume is built once at the end of the interaction
+  double offset = (sliderValue / 100.0) * m_ClipAxisExtent;
+  vec3_t origin = m_ClipBBoxCentre + offset * m_ClipNormal;
+
+  ui.lineEditOffset->blockSignals(true);
+  ui.lineEditOffset->setText(QString::number(offset));
+  ui.lineEditOffset->blockSignals(false);
+
+  setClipOrigin(origin);
+  enterClipPreview();
+  m_ClipPlaneSource->SetCenter(origin[0], origin[1], origin[2]);
+  if (!m_ClipDragging) {
+    m_ClipSettleTimer->start();   // wheel, keys, groove click: rebuild when the slider has rested
+  }
+  getRenderWindow()->Render();
+}
+
+void GuiMainWindow::enterClipPreview()
+{
+  if (m_ClipPreview) {
+    return;
+  }
+  m_ClipPreview = true;
+  //
+  // the volume actors go off (their pipelines are not executed while invisible); the transparent plane is a square
+  // over the grid's bounding-box diagonal at the slider's current position
+  //
+  updateVolumeActors(false);
+  if (m_Grid->GetNumberOfPoints() > 0) {
+    double bounds[6];
+    m_Grid->GetBounds(bounds);
+    const double d = 0.5*sqrt(sqr(bounds[1] - bounds[0]) + sqr(bounds[3] - bounds[2]) + sqr(bounds[5] - bounds[4]));
+    const double offset = (ui.horizontalSliderClipOffset->value()/100.0)*m_ClipAxisExtent;
+    const vec3_t origin = m_ClipBBoxCentre + offset*m_ClipNormal;
+    m_ClipPlaneSource->SetOrigin(-d, -d, 0);
+    m_ClipPlaneSource->SetPoint1( d, -d, 0);
+    m_ClipPlaneSource->SetPoint2(-d,  d, 0);
+    m_ClipPlaneSource->SetNormal(m_ClipNormal[0], m_ClipNormal[1], m_ClipNormal[2]);
+    m_ClipPlaneSource->SetCenter(origin[0], origin[1], origin[2]);
+    getRenderer()->AddActor(m_ClipPlaneActor);
+  }
+}
+
+void GuiMainWindow::leaveClipPreview()
+{
+  m_ClipSettleTimer->stop();
+  if (!m_ClipPreview) {
+    return;
+  }
+  m_ClipPreview = false;
+  getRenderer()->RemoveActor(m_ClipPlaneActor);
+  forceUpdateActors();
+}
+
+void GuiMainWindow::clipSliderPressed()
+{
+  m_ClipDragging = true;
+  m_ClipSettleTimer->stop();
+  enterClipPreview();
+  getRenderWindow()->Render();
+}
+
+void GuiMainWindow::clipSliderReleased()
+{
+  m_ClipDragging = false;
+  leaveClipPreview();
+}
+
+void GuiMainWindow::clipSettleTimerFired()
+{
+  if (!m_ClipDragging) {
+    leaveClipPreview();
+  }
+}
+
+void GuiMainWindow::setClipOffsetFromText(const QString &txt)
+{
+  bool ok;
+  double offset = txt.toDouble(&ok);
+  if (!ok) {
+    return;
+  }
+
+  vec3_t origin = m_ClipBBoxCentre + offset * m_ClipNormal;
+
+  ui.horizontalSliderClipOffset->blockSignals(true);
+  int sliderVal = 0;
+  if (m_ClipAxisExtent > 1e-10) {
+    sliderVal = qBound(-100, int(offset / m_ClipAxisExtent * 100.0), 100);
+  }
+  ui.horizontalSliderClipOffset->setValue(sliderVal);
+  ui.horizontalSliderClipOffset->blockSignals(false);
+
+  setClipOrigin(origin);
+  forceUpdateActors();
+}
+
 void GuiMainWindow::updateSurfaceActors(bool forced)
 {
   if (ui.checkBoxSurface->isChecked()) {
@@ -613,32 +917,35 @@ void GuiMainWindow::updateSurfaceActors(bool forced)
       m_SurfaceFilter->Update();
     }
 
-    // fill node field combobox
-    int current_field=ui.comboBox_Field->currentIndex();
+    //
+    // Fill the node field combo box. The selection is restored BY NAME: these boxes are
+    // rebuilt on every refresh, and restoring a plain index silently selects a different
+    // array as soon as the set of arrays changes -- adding one array shifts everything
+    // after it, and the surface is then suddenly coloured by an unrelated field.
+    //
+    QString current_field_name = ui.comboBox_Field->currentText();
     ui.comboBox_Field->clear();
     ui.comboBox_Field->addItem("None");
     for (int i = 0; i < m_Grid->GetPointData()->GetNumberOfArrays(); ++i) {
       ui.comboBox_Field->addItem(m_Grid->GetPointData()->GetArrayName(i));
     }
-    if(current_field == -1) {
-      ui.comboBox_Field->setCurrentIndex(0);
-    } else {
-      ui.comboBox_Field->setCurrentIndex(current_field);
+    {
+      int idx = ui.comboBox_Field->findText(current_field_name);
+      ui.comboBox_Field->setCurrentIndex(idx >= 0 ? idx : 0);
     }
 
-    // fill cell field combobox
-    int current_cell_field = ui.comboBox_CellTextField->currentIndex();
+    // fill cell field combobox, same rule
+    QString current_cell_field_name = ui.comboBox_CellTextField->currentText();
     ui.comboBox_CellTextField->clear();
     ui.comboBox_CellTextField->addItem("Cell ID");
     for (int i = 0; i < m_SurfaceFilter->GetOutput()->GetCellData()->GetNumberOfArrays(); ++i) {
       ui.comboBox_CellTextField->addItem(m_Grid->GetCellData()->GetArrayName(i));
     }
-    if(current_cell_field == -1) {
-      ui.comboBox_CellTextField->setCurrentIndex(0);
-    } else {
-      ui.comboBox_CellTextField->setCurrentIndex(current_cell_field);
+    {
+      int idx = ui.comboBox_CellTextField->findText(current_cell_field_name);
+      ui.comboBox_CellTextField->setCurrentIndex(idx >= 0 ? idx : 0);
     }
-    current_field = ui.comboBox_Field->currentIndex();
+    int current_field = ui.comboBox_Field->currentIndex();
     if(current_field > 0) {
       double range[2];
       m_SurfaceFilter->GetOutput()->GetPointData()->GetArray(current_field-1)->GetRange(range);
@@ -695,7 +1002,7 @@ void GuiMainWindow::updateSurfaceActors(bool forced)
 
 void GuiMainWindow::updateVolumeActors(bool forced)
 {
-  if (ui.checkBoxVolume->isChecked()) {
+  if (ui.checkBoxVolume->isChecked() && !m_ClipPreview) {
     if (ui.checkBoxTetra->isChecked()) {
       if (ui.checkBoxClip->isChecked()) {
         m_ExtrTetras->SetClippingOn();
@@ -773,32 +1080,151 @@ void GuiMainWindow::updateVolumeActors(bool forced)
 
 void GuiMainWindow::updateActors(bool forced)
 {
-//   qDebug()<<"QApplication::setOverrideCursor(QCursor(Qt::WaitCursor)); called()";
-  QApplication::setOverrideCursor(QCursor(Qt::WaitCursor));
+  if (m_BatchMode) {
+    return;
+  }
+  if (QThread::currentThread() != thread()) {
+    // called from an operation's thread: the pipelines and the render window belong to the GUI thread, so it is done
+    // there, and the operation waits for it so that the grid is not modified while it is drawn
+    QMetaObject::invokeMethod(this, [this, forced]() { updateActorsNow(forced); }, Qt::BlockingQueuedConnection);
+    return;
+  }
+  if (m_Busy) {
+    // an operation runs in its thread and owns the grid; the view is updated when it finishes (operationFinished)
+    cout << "the view is updated when the running operation has finished" << endl;
+    return;
+  }
+  updateActorsNow(forced);
+}
 
-  //if (!tryLock()) return;
+void GuiMainWindow::updateActorsNow(bool forced)
+{
+  QApplication::setOverrideCursor(QCursor(Qt::WaitCursor));
   try {
     m_Axes->SetInputData(m_Grid);
     updateSurfaceActors(forced);
     updateVolumeActors(forced);
+    updateSourceActors();
     updateStatusBar();
   } catch (Error err) {
     err.display();
   }
-  //unlock();
-
-//   qDebug()<<"QApplication::restoreOverrideCursor(); called()";
+  // the OpenGL widget draws only on an explicit render -- without it the new pipelines appeared at the next mouse
+  // movement (the interactor renders), neither after an operation nor on "Redraw" (2026-11-05)
+  getRenderWindow()->Render();
   QApplication::restoreOverrideCursor();
 }
 
-
+void GuiMainWindow::operationFinished()
+{
+  setIdle();
+  if (m_Grid->GetNumberOfPoints()) {
+    updateBoundaryCodes(false);
+  }
+  updateActors();
+}
 
 void GuiMainWindow::forceUpdateActors()
 {
-//   qDebug()<<"void GuiMainWindow::forceUpdateActors() START";
+  if (m_BatchMode) {
+    return;
+  }
   updateActors(true);
+}
+
+
+double GuiMainWindow::pickMarkerRadius(vec3_t x)
+{
+  if (m_BatchMode) {
+    return 0;
+  }
+  vtkRenderer *ren = getRenderer();
+  if (!ren || !ren->GetActiveCamera()) {
+    return 0;
+  }
+  //
+  // World size of a fixed number of pixels, from the camera alone. It deliberately avoids
+  // vtkRenderer::WorldToDisplay()/DisplayToWorld(), which mutate renderer state.
+  //
+  vtkCamera *cam = ren->GetActiveCamera();
+  const double num_pixels = 6.0;
+  int *size = ren->GetSize();
+  if (!size || size[1] <= 0) {
+    return 0;
+  }
+  double world_per_pixel = 0;
+  if (cam->GetParallelProjection()) {
+    world_per_pixel = 2.0*cam->GetParallelScale()/size[1];
+  } else {
+    vec3_t x_cam(cam->GetPosition()[0], cam->GetPosition()[1], cam->GetPosition()[2]);
+    double dist = (x - x_cam).abs();
+    world_per_pixel = 2.0*dist*tan(0.5*GeometryTools::deg2rad(cam->GetViewAngle()))/size[1];
+  }
+  double r = num_pixels*world_per_pixel;
+  if (!(r > 0) || r != r) {
+    return 0;
+  }
+  double bounds[6];
+  m_Grid->GetBounds(bounds);
+  double dx = bounds[1] - bounds[0];
+  double dy = bounds[3] - bounds[2];
+  double dz = bounds[5] - bounds[4];
+  double diagonal = sqrt(dx*dx + dy*dy + dz*dz);
+  if (diagonal > 0) {
+    r = min(r, 0.02*diagonal);
+  }
+  return r;
+}
+
+void GuiMainWindow::updatePickMarkerSize()
+{
+  if (m_BatchMode || !m_PickActor || !m_PickActor->GetVisibility()) {
+    return;
+  }
+  double c[3];
+  m_PickSphere->GetCenter(c);
+  vec3_t x(c[0], c[1], c[2]);
+  double r = pickMarkerRadius(x);
+  // recomputed per render: a wheel zoom moves the camera without picking, and a marker sized
+  // only at pick time keeps its world size and swells across the view
+  if (r > 0 && fabs(r - m_PickSphere->GetRadius()) > 1e-3*r) {
+    m_PickSphere->SetRadius(r);
+  }
+}
+
+void GuiMainWindow::renderCallBack(vtkObject *caller, unsigned long int eid, void *clientdata, void *calldata)
+{
+  caller = caller;
+  eid = eid;
+  clientdata = clientdata;
+  calldata = calldata;
+  if (THIS) {
+    THIS->updatePickMarkerSize();
+  }
+}
+
+void GuiMainWindow::updatePickerMode()
+{
+  if (m_BatchMode) {
+    return;
+  }
+  if (!getInteractor()) {
+    return;
+  }
+  if (ui.radioButton_CellPicker->isChecked()) {
+    getInteractor()->SetPicker(m_CellPicker);
+  } else {
+    getInteractor()->SetPicker(m_PointPicker);
+    // the picked point is the node nearest to the ray within this fraction of the window
+    // diagonal; the VTK default is loose enough to catch a neighbour on a fine mesh
+    m_PointPicker->SetTolerance(0.005);
+  }
+  if (m_Grid->GetNumberOfPoints() == 0) {
+    return;   // called once during start-up, before anything has been loaded
+  }
+  updateActors();
+  updateStatusBar();
   getRenderWindow()->Render();
-//   qDebug()<<"void GuiMainWindow::forceUpdateActors() END";
 }
 
 void GuiMainWindow::setPickMode(bool a_UseVTKInteractor,bool a_CellPickerMode)
@@ -814,6 +1240,7 @@ void GuiMainWindow::setPickMode(bool a_UseVTKInteractor,bool a_CellPickerMode)
   } else {
     ui.radioButton_PointPicker->toggle();
   }
+  updatePickerMode();
 }
 
 void GuiMainWindow::setUseVTKInteractor(int a_UseVTKInteractor)
@@ -827,6 +1254,26 @@ bool GuiMainWindow::pickPoint(vtkIdType id_node)
     vec3_t x(0,0,0);
     m_Grid->GetPoints()->GetPoint(id_node, x.data());
     m_PickSphere->SetCenter(x.data());
+    // Compute sphere radius as 1/4 of average adjacent edge length
+    vtkSmartPointer<vtkIdList> cell_ids = vtkSmartPointer<vtkIdList>::New();
+    m_Grid->GetPointCells(id_node, cell_ids);
+    double R = 0;
+    int count = 0;
+    for (vtkIdType i = 0; i < cell_ids->GetNumberOfIds(); ++i) {
+      EG_GET_CELL(cell_ids->GetId(i), m_Grid);
+      for (int j = 0; j < num_pts; ++j) {
+        if (pts[j] != id_node) {
+          vec3_t xp(0,0,0);
+          m_Grid->GetPoints()->GetPoint(pts[j], xp.data());
+          R += (xp - x).abs();
+          ++count;
+        }
+      }
+    }
+    R = (count > 0) ? (R / count) * 0.25 : m_ReferenceSize;
+    m_ReferenceSize = R;   // the text annotations are scaled with this
+    double R_view = pickMarkerRadius(x);
+    m_PickSphere->SetRadius(R_view > 0 ? R_view : R);
     m_PickedPoint = id_node;
     m_PickActor->GetProperty()->SetColor(0,0,1);
     m_PickActor->VisibilityOn();
@@ -857,7 +1304,8 @@ bool GuiMainWindow::pickCell(vtkIdType id_cell)
       R = min(R, 0.25*(xp-x).abs());
     }
     m_ReferenceSize = R; //Used for text annotations too!
-    m_PickSphere->SetRadius(R);
+    double R_view = pickMarkerRadius(x);
+    m_PickSphere->SetRadius(R_view > 0 ? R_view : R);
     m_PickedCell = id_cell;
     m_PickActor->GetProperty()->SetColor(1,0,0);
     m_PickActor->VisibilityOn();
@@ -876,9 +1324,32 @@ void GuiMainWindow::importSTL()
   stl();
   //FIXME: emits an error if no file is imported, so check if there is a valid file
   updateBoundaryCodes(true);
+  if (m_Grid->GetNumberOfCells()) {
+    reportGeometryHealth();
+  }
   updateActors();
   updateStatusBar();
   zoomAll();
+}
+
+void GuiMainWindow::reportGeometryHealth()
+{
+  // the same report the batch driver prints after its import: holes, non-manifold edges, faces without area,
+  // duplicates, shells with their orientation, overlaps -- named at the import, not three stages later
+  try {
+    QMap<int, QString> names;
+    foreach (int bc, getAllBoundaryCodes()) {
+      names[bc] = getBC(bc).getName();
+    }
+    SurfaceHealthReport health;
+    health.run(m_Grid, names);
+    health.print();
+    if (!health.fatal().isEmpty()) {
+      statusBar()->showMessage(QString("geometry: %1 defect(s) -- see the console").arg(health.fatal().size()), 30000);
+    }
+  } catch (Error err) {
+    err.display();
+  }
 }
 
 void GuiMainWindow::importGmsh1Ascii()
@@ -925,16 +1396,94 @@ void GuiMainWindow::exportNeutral()
 
 void GuiMainWindow::zoomAll()
 {
+  if (m_BatchMode) {
+    return;
+  }
   getRenderer()->ResetCamera();
   getRenderWindow()->Render();
 }
 
 void GuiMainWindow::zoomOnPickedObject()
 {
-  if(m_PickActor->GetVisibility()) {
-    getRenderer()->ResetCamera(m_PickActor->GetBounds());
-    getRenderWindow()->Render();
+  if (!m_PickActor->GetVisibility()) {
+    return;
   }
+  // frame a neighbourhood of the pick, not the marker: the marker is a fixed number of
+  // pixels across. This also puts the FOCAL POINT on the pick, so the wheel then dollies
+  // towards it instead of towards the centre of the domain.
+  double c[3];
+  m_PickSphere->GetCenter(c);
+  double h = 20*m_ReferenceSize;
+  if (!(h > 0)) {
+    getRenderer()->ResetCamera(m_PickActor->GetBounds());
+  } else {
+    double bounds[6] = {c[0] - h, c[0] + h, c[1] - h, c[1] + h, c[2] - h, c[2] + h};
+    getRenderer()->ResetCamera(bounds);
+  }
+  getRenderWindow()->Render();
+}
+
+void GuiMainWindow::centreView()
+{
+  if (m_BatchMode) {
+    return;
+  }
+  vtkRenderer *ren = getRenderer();
+  if (!ren) {
+    return;
+  }
+  vtkCamera *cam = ren->GetActiveCamera();
+  if (!cam) {
+    return;
+  }
+  int *size = ren->GetSize();
+  if (!size || size[0] <= 0 || size[1] <= 0) {
+    return;
+  }
+  //
+  // The wheel dollies the camera TOWARDS THE FOCAL POINT, so the camera can never get closer
+  // to the geometry than the focal point is. zoomAll() leaves the focal point in the middle of
+  // the domain, which is empty space, and there the magnification saturates: the surface stops
+  // growing however much the wheel is turned. Putting the focal point onto the surface removes
+  // that limit -- the camera then converges on the surface itself.
+  //
+  // The surface is looked for in the middle of the view first, then on two rings around it, so
+  // the action still works when the very centre happens to look past the geometry.
+  //
+  double fx[] = {0.0,  0.10,  0.00, -0.10,  0.00,  0.25,  0.00, -0.25,  0.00};
+  double fy[] = {0.0,  0.00,  0.10,  0.00, -0.10,  0.00,  0.25,  0.00, -0.25};
+  // A picker of its own: m_CellPicker carries the observer which displays the pick marker and it
+  // holds the user's current pick -- looking for the surface must neither pick a cell nor disturb
+  // a node or a cell which has been picked.
+  //
+  vec3_t x_target(0, 0, 0);
+  bool found = false;
+  vtkSmartPointer<vtkCellPicker> ray_picker = vtkSmartPointer<vtkCellPicker>::New();
+  ray_picker->SetTolerance(m_CellPicker->GetTolerance());
+  for (int i = 0; i < 9 && !found; ++i) {
+    int x = int(0.5*size[0] + fx[i]*size[0]);
+    int y = int(0.5*size[1] + fy[i]*size[1]);
+    if (ray_picker->Pick(x, y, 0, ren)) {
+      double p[3];
+      ray_picker->GetPickPosition(p);
+      x_target = vec3_t(p[0], p[1], p[2]);
+      found = true;
+    }
+  }
+  if (!found) {
+    cout << "centre view: no surface in the middle of the view" << endl;
+    return;
+  }
+  vec3_t x_cam(cam->GetPosition()[0], cam->GetPosition()[1], cam->GetPosition()[2]);
+  if ((x_target - x_cam).abs() < 1e-30) {
+    return;
+  }
+  cam->SetFocalPoint(x_target[0], x_target[1], x_target[2]);
+  cam->OrthogonalizeViewUp();
+  ren->ResetCameraClippingRange();
+  getRenderWindow()->Render();
+  cout << "centre view: focal point on the surface at ("
+       << x_target[0] << ", " << x_target[1] << ", " << x_target[2] << ")" << endl;
 }
 
 void GuiMainWindow::deselectAll()
@@ -951,73 +1500,236 @@ void GuiMainWindow::info()
   info();
 }
 
-int GuiMainWindow::quickSave()
+void GuiMainWindow::applyUndoSettings()
 {
-  ///\todo add RAM support
-  if(m_undo_redo_enabled) {
-    if(m_Grid->GetNumberOfPoints()>0)
-    {
-      m_CurrentOperation++;
-      QFileInfo fileinfo(m_CurrentFilename);
-      QString l_filename = m_qset.value("tmp_directory").toString() + fileinfo.completeBaseName() + "_" + QString("%1").arg(m_CurrentOperation);
-      m_LastOperation=m_CurrentOperation;
-      cout<<"Operation "<<m_CurrentOperation<<endl;
-      saveAs(l_filename, false);
-      if(m_CurrentOperation>0) ui.actionUndo->setEnabled(true);
-      ui.actionRedo->setEnabled(false);
-    }
-    else cout<<"No grid to save!"<<endl;
-    return(m_CurrentOperation);
+  getSet("General", "undo: enabled", true, m_UndoEnabled);
+  int ram_mb  = 0;
+  int disk_mb = 32768;
+  getSet("General", "undo: RAM budget (MB, 0 = automatic: half of the available memory)", 0, ram_mb);
+  getSet("General", "undo: disk budget (MB, 0 = no disk tier)", 32768, disk_mb);
+  QString default_dir = QDir::tempPath();
+#ifdef Q_OS_LINUX
+  if (QDir("/var/tmp").exists()) {
+    default_dir = "/var/tmp";   // /tmp is a RAM file system on many systems
   }
-  return 0;
+#endif
+  QString dir;
+  getSet("General", "undo: disk directory", default_dir, dir, 2);
+  m_UndoStack.setRamBudget(qint64(ram_mb) * 1024 * 1024);
+  m_UndoStack.setDiskBudget(qint64(disk_mb) * 1024 * 1024);
+  m_UndoStack.setDirectory(dir);
+  if (!m_UndoEnabled) {
+    m_UndoStack.clear();
+  }
+  updateUndoActions();
 }
 
-void GuiMainWindow::quickLoad(int a_operation)
+QString GuiMainWindow::caseXml()
 {
-  ///\todo add RAM support
-  if(m_undo_redo_enabled) {
-    QFileInfo fileinfo(m_CurrentFilename);
-    QString l_filename = m_qset.value("tmp_directory").toString() + fileinfo.completeBaseName() + "_" + QString("%1").arg(a_operation) + ".egc";
-    open(l_filename, false);
+  saveBC();
+  savePhysicalBoundaryConditions();
+  return m_XmlHandler->toBuffer();
+}
+
+bool GuiMainWindow::restoreCaseXml(QString xml)
+{
+  if (!m_XmlHandler->fromBuffer(xml)) {
+    return false;
   }
+  openBC();
+  openPhysicalBoundaryConditions();
+  return true;
+}
+
+int GuiMainWindow::undoSnapshot(QString label)
+{
+  if (!m_UndoEnabled || m_BatchMode || m_Grid->GetNumberOfPoints() == 0) {
+    return 0;
+  }
+  QString why;
+  GridUndoStack::Tier tier = m_UndoStack.push(m_Grid, caseXml(), label, why);
+  if (tier == GridUndoStack::NoTier) {
+    cout << "undo: no snapshot before " << qPrintable(label) << " -- " << qPrintable(why) << endl;
+  } else if (tier == GridUndoStack::DiskTier) {
+    cout << "undo: the snapshot before " << qPrintable(label) << " went to disk ("
+         << qPrintable(GridUndoStack::humanSize(GridUndoStack::gridBytes(m_Grid))) << ")" << endl;
+  }
+  updateUndoActions();
+  return tier == GridUndoStack::NoTier ? 0 : m_UndoStack.topSeq();
+}
+
+void GuiMainWindow::undoDiscard(int seq)
+{
+  if (seq > 0) {
+    m_UndoStack.discard(seq);
+    updateUndoActions();
+  }
+}
+
+void GuiMainWindow::undoClear()
+{
+  m_UndoStack.clear();
+  updateUndoActions();
+}
+
+QString GuiMainWindow::undoSummary()
+{
+  return m_UndoStack.summary();
+}
+
+void GuiMainWindow::updateUndoActions()
+{
+  // while an operation runs in its thread the grid is its own: the actions (menu, toolbar, shortcuts) are off until operationFinished
+  bool can_undo = m_UndoEnabled && !m_Busy && m_UndoStack.canUndo();
+  bool can_redo = m_UndoEnabled && !m_Busy && m_UndoStack.canRedo();
+  ui.actionUndo->setEnabled(can_undo);
+  ui.actionRedo->setEnabled(can_redo);
+  ui.actionUndo->setText(m_UndoStack.canUndo() ? "Undo " + m_UndoStack.undoLabel() : "Undo");
+  ui.actionRedo->setText(m_UndoStack.canRedo() ? "Redo " + m_UndoStack.redoLabel() : "Redo");
+  QString tip = m_UndoEnabled ? m_UndoStack.summary() : "undo is switched off in the settings";
+  if (m_UndoEnabled && m_Busy) {
+    tip += " -- not while an operation is running";
+  }
+  ui.actionUndo->setToolTip(tip);
+  ui.actionRedo->setToolTip(ui.actionUndo->toolTip());
+}
+
+void GuiMainWindow::afterUndoRedo()
+{
+  if (m_Grid->GetNumberOfPoints()) {
+    updateBoundaryCodes(false);
+  }
+  createIndices(m_Grid);
+  m_Grid->Modified();
+  setUnsaved(true);
+  updateActors();
+  updateStatusBar();
+  updateUndoActions();
+}
+
+bool GuiMainWindow::undoSteps(int offset)
+{
+  if (!m_UndoEnabled || offset == 0) {
+    return false;
+  }
+  if (!tryLock()) {
+    QMessageBox::warning(this, "not permitted", "Undo and redo are not possible while an operation is running.");
+    return false;
+  }
+  QApplication::setOverrideCursor(QCursor(Qt::WaitCursor));
+  QString what = offset < 0 ? "undo" : "redo";
+  QString label, why;
+  bool ok = true;
+  int done = 0;
+  while (ok && done < qAbs(offset)) {
+    QString xml;
+    if (offset < 0) {
+      if (!m_UndoStack.canUndo()) { why = "nothing to undo"; ok = false; break; }
+      label = m_UndoStack.undoLabel();
+      ok = m_UndoStack.undo(m_Grid, caseXml(), xml, why);
+    } else {
+      if (!m_UndoStack.canRedo()) { why = "nothing to redo"; ok = false; break; }
+      label = m_UndoStack.redoLabel();
+      ok = m_UndoStack.redo(m_Grid, caseXml(), xml, why);
+    }
+    if (ok) {
+      ok = restoreCaseXml(xml);   // also the base of the next step's "current" XML
+      if (!ok) {
+        why = "the case's XML of the snapshot could not be restored";
+      }
+    }
+    if (ok) {
+      ++done;
+    }
+  }
+  unlock();
+  afterUndoRedo();
+  QApplication::restoreOverrideCursor();
+  if (ok) {
+    QString msg = what + ": " + label;
+    if (done > 1) {
+      msg += QString(" (%1 steps)").arg(done);
+    }
+    cout << qPrintable(msg) << " -- " << qPrintable(m_UndoStack.summary()) << endl;
+  } else {
+    cout << qPrintable(what) << " of " << qPrintable(label) << " failed: " << qPrintable(why) << endl;
+    QMessageBox::critical(this, what, what + " of " + label + " failed:\n" + why);
+  }
+  return ok;
 }
 
 void GuiMainWindow::undo()
 {
-  if(m_undo_redo_enabled) {
-    cout << "Undoing operation " << m_CurrentOperation << endl;
-    m_CurrentOperation--;
-    quickLoad(m_CurrentOperation);
-    ui.actionRedo->setEnabled(true);
-    if(m_CurrentOperation<=0) ui.actionUndo->setEnabled(false);
-  }
-  else {
-    resetOperationCounter();
-    QMessageBox::critical(this, "de-activated", "Undo is not doing anything at the moment!");
-  }
+  undoSteps(-1);
 }
 
 void GuiMainWindow::redo()
 {
-  if(m_undo_redo_enabled) {
-    m_CurrentOperation++;
-    cout << "Redoing operation " << m_CurrentOperation << endl;
-    quickLoad(m_CurrentOperation);
-    ui.actionUndo->setEnabled(true);
-    if(m_CurrentOperation>=m_LastOperation) ui.actionRedo->setEnabled(false);
-  }
-  else {
-    resetOperationCounter();
-    QMessageBox::critical(this, "de-activated", "Redo is not doing anything at the moment!");
-  }
+  undoSteps(1);
 }
 
-void GuiMainWindow::resetOperationCounter()
+void GuiMainWindow::undoHistory()
 {
-  m_CurrentOperation=-1;
-  m_LastOperation=m_CurrentOperation;
-  ui.actionUndo->setEnabled(false);
-  ui.actionRedo->setEnabled(false);
+  QDialog dialog(this);
+  dialog.setWindowTitle("Undo history");
+  dialog.resize(640, 400);
+  QVBoxLayout *layout = new QVBoxLayout(&dialog);
+  QLabel *summary = new QLabel(&dialog);
+  QListWidget *list = new QListWidget(&dialog);
+  list->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+  QDialogButtonBox *buttons = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
+  QPushButton *jump = buttons->addButton("Jump to the selected state", QDialogButtonBox::ActionRole);
+  layout->addWidget(summary);
+  layout->addWidget(list);
+  layout->addWidget(buttons);
+
+  auto fill = [&]() {
+    list->clear();
+    QListWidgetItem *current = NULL;
+    auto add_current = [&]() {
+      current = new QListWidgetItem(QString("%1  %2").arg("", 4).arg("current state"), list);
+      current->setData(Qt::UserRole, 0);
+      QFont bold = list->font();
+      bold.setBold(true);
+      current->setFont(bold);
+    };
+    foreach (const GridUndoStack::Step &s, m_UndoStack.steps()) {
+      if (s.offset > 0 && !current) {
+        add_current();
+      }
+      QString when  = s.offset < 0 ? QString("before %1").arg(s.label) : QString("after %1").arg(s.label);
+      QString where = s.tier == GridUndoStack::RamTier ? "RAM " : "disk";
+      QString dist  = s.offset < 0 ? QString("%1 back").arg(-s.offset) : QString("%1 forward").arg(s.offset);
+      QListWidgetItem *item = new QListWidgetItem(QString("%1  %2  %3 %4  (%5)").arg(s.seq, 4).arg(when, -40).arg(where).arg(GridUndoStack::humanSize(s.bytes), 7).arg(dist), list);
+      item->setData(Qt::UserRole, s.offset);
+    }
+    if (!current) {
+      add_current();
+    }
+    list->setCurrentItem(current);
+    jump->setEnabled(!m_Busy);
+    QString hint;
+    if (m_Busy) {
+      hint = " -- an operation is running, no jumping until it has finished";
+    } else if (m_UndoStack.canUndo() || m_UndoStack.canRedo()) {
+      hint = " -- double-click a line or press the button to jump there";
+    }
+    summary->setText(m_UndoStack.summary() + hint);
+  };
+  auto jump_to = [&](QListWidgetItem *item) {
+    if (!item) {
+      return;
+    }
+    int offset = item->data(Qt::UserRole).toInt();
+    if (offset != 0 && !m_Busy && undoSteps(offset)) {
+      fill();
+    }
+  };
+  connect(list, &QListWidget::itemDoubleClicked, &dialog, jump_to);
+  connect(jump, &QPushButton::clicked, &dialog, [&]() { jump_to(list->currentItem()); });
+  connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+  fill();
+  dialog.exec();
 }
 
 QString GuiMainWindow::getXmlSection(QString name)
@@ -1030,6 +1742,228 @@ void GuiMainWindow::setXmlSection(QString name, QString contents)
   m_XmlHandler->setXmlSection(name,contents);
 }
 
+//
+// The view is part of the case: the camera, which boundary codes are hidden, the display options (surface and
+// volume elements, the cell types, the sources, the colouring by a node field, the mesh edges, the axes, the
+// orthogonal projection) and the clipping plane go into the section engrid/view as "v1" and one "key value" per
+// line. On opening a case the section is applied after the grid is loaded; a key the section does not have keeps
+// the window's state, an unknown key is ignored, and a case saved without the section (before 2026-10-25) opens
+// as it always did: everything visible, the camera reset on the grid. The batch neither writes the section (it
+// has no view) nor reads it, so a --from-case run keeps the view its input case had.
+//
+void GuiMainWindow::storeViewSettings()
+{
+  if (m_BatchMode) {
+    return;
+  }
+  QString buffer;
+  QTextStream out(&buffer, QIODevice::WriteOnly);
+  out.setRealNumberPrecision(12);
+  auto v3 = [&](const char *key, const double *x) { out << key << " " << x[0] << " " << x[1] << " " << x[2] << "\n"; };
+  out << "v1\n";
+  vtkCamera *cam = getRenderer()->GetActiveCamera();
+  v3("camera_position", cam->GetPosition());
+  v3("camera_focal_point", cam->GetFocalPoint());
+  v3("camera_view_up", cam->GetViewUp());
+  out << "camera_view_angle " << cam->GetViewAngle() << "\n";
+  out << "camera_parallel_scale " << cam->GetParallelScale() << "\n";
+  out << "orthogonal " << int(ui.actionViewOrthogonal->isChecked()) << "\n";
+  out << "axes " << int(ui.actionViewAxes->isChecked()) << "\n";
+  out << "mesh_edges " << int(ui.actionViewMeshEdges->isChecked()) << "\n";
+  // the hidden codes rather than the visible ones: a code the case gets later shows up
+  QList<int> hidden;
+  foreach (int bc, m_AllBoundaryCodes) {
+    if (!m_DisplayBoundaryCodes.contains(bc)) {
+      hidden << bc;
+    }
+  }
+  std::sort(hidden.begin(), hidden.end());
+  out << "hidden_bcs";
+  foreach (int bc, hidden) {
+    out << " " << bc;
+  }
+  out << "\n";
+  out << "surface " << int(ui.checkBoxSurface->isChecked()) << "\n";
+  out << "volume " << int(ui.checkBoxVolume->isChecked()) << "\n";
+  out << "tetra " << int(ui.checkBoxTetra->isChecked()) << "\n";
+  out << "pyramid " << int(ui.checkBoxPyramid->isChecked()) << "\n";
+  out << "wedge " << int(ui.checkBoxWedge->isChecked()) << "\n";
+  out << "hexa " << int(ui.checkBoxHexa->isChecked()) << "\n";
+  out << "poly " << int(ui.checkBoxPoly->isChecked()) << "\n";
+  out << "sources " << int(ui.checkBoxSources->isChecked()) << "\n";
+  out << "source_opacity " << ui.doubleSpinBoxSourceOpacity->value() << "\n";
+  out << "clip " << int(ui.checkBoxClip->isChecked()) << "\n";
+  vec3_t clip_point(ui.lineEditClipX->text().toDouble(), ui.lineEditClipY->text().toDouble(), ui.lineEditClipZ->text().toDouble());
+  vec3_t clip_normal(ui.lineEditClipNX->text().toDouble(), ui.lineEditClipNY->text().toDouble(), ui.lineEditClipNZ->text().toDouble());
+  v3("clip_point", clip_point.data());
+  v3("clip_normal", clip_normal.data());
+  out << "clip_offset " << ui.lineEditOffset->text().toDouble() << "\n";
+  out << "field " << ui.comboBox_Field->currentText() << "\n";
+  out << "field_range " << ui.doubleSpinBox_FieldMin->value() << " " << ui.doubleSpinBox_FieldMax->value() << "\n";
+  out << "legend " << int(ui.checkBox_Legend->isChecked()) << "\n";
+  out << "hue " << ui.doubleSpinBox_HueMin->value() << " " << ui.doubleSpinBox_HueMax->value() << "\n";
+  out << "colors " << ui.spinBox_Color->value() << "\n";
+  setXmlSection("engrid/view", buffer);
+}
+
+void GuiMainWindow::restoreViewSettings()
+{
+  if (m_BatchMode) {
+    return;
+  }
+  QString buffer = getXmlSection("engrid/view");
+  if (buffer.trimmed().isEmpty()) {
+    return;
+  }
+  QMap<QString, QString> kv;
+  foreach (QString line, buffer.split("\n")) {
+    line = line.trimmed();
+    int sep = line.indexOf(' ');
+    if (sep > 0) {
+      kv[line.left(sep)] = line.mid(sep + 1).trimmed();
+    } else if (!line.isEmpty()) {
+      kv[line] = "";
+    }
+  }
+  auto num  = [&](const char *key, double &v) { if (kv.contains(key)) { bool ok; double x = kv[key].toDouble(&ok); if (ok) v = x; } };
+  auto flag = [&](const char *key, bool &v)   { if (kv.contains(key)) v = (kv[key] == "1" || kv[key] == "true"); };
+  auto vec  = [&](const char *key, vec3_t &v) {
+    if (kv.contains(key)) {
+      QStringList parts = kv[key].split(' ', Qt::SkipEmptyParts);
+      if (parts.size() == 3) {
+        bool ok[3];
+        vec3_t w(parts[0].toDouble(&ok[0]), parts[1].toDouble(&ok[1]), parts[2].toDouble(&ok[2]));
+        if (ok[0] && ok[1] && ok[2]) v = w;
+      }
+    }
+  };
+  auto check = [&](const char *key, QCheckBox *box) { bool b = box->isChecked(); flag(key, b); box->setChecked(b); };
+
+  // the hidden boundary codes (the grid's codes are all visible after openGrid)
+  if (kv.contains("hidden_bcs")) {
+    foreach (QString txt, kv["hidden_bcs"].split(' ', Qt::SkipEmptyParts)) {
+      bool ok;
+      int bc = txt.toInt(&ok);
+      if (ok) m_DisplayBoundaryCodes.remove(bc);
+    }
+    m_BCodesFilter->SetBoundaryCodes(m_DisplayBoundaryCodes);
+  }
+
+  // the display options (the boxes have no slots of their own: the redraw below applies them)
+  check("surface", ui.checkBoxSurface);
+  check("volume", ui.checkBoxVolume);
+  check("tetra", ui.checkBoxTetra);
+  check("pyramid", ui.checkBoxPyramid);
+  check("wedge", ui.checkBoxWedge);
+  check("hexa", ui.checkBoxHexa);
+  check("poly", ui.checkBoxPoly);
+  check("sources", ui.checkBoxSources);
+  check("legend", ui.checkBox_Legend);
+  {
+    double opacity = ui.doubleSpinBoxSourceOpacity->value();
+    num("source_opacity", opacity);
+    ui.doubleSpinBoxSourceOpacity->setValue(opacity);
+    double hue_min = ui.doubleSpinBox_HueMin->value(), hue_max = ui.doubleSpinBox_HueMax->value();
+    if (kv.contains("hue")) {
+      QStringList parts = kv["hue"].split(' ', Qt::SkipEmptyParts);
+      if (parts.size() == 2) { hue_min = parts[0].toDouble(); hue_max = parts[1].toDouble(); }
+    }
+    ui.doubleSpinBox_HueMin->setValue(hue_min);
+    ui.doubleSpinBox_HueMax->setValue(hue_max);
+    double colors = ui.spinBox_Color->value();
+    num("colors", colors);
+    ui.spinBox_Color->setValue(int(colors + 0.5));
+  }
+  // the node field by name (the box holds the grid's fields since openGrid; an unknown name is "None"), then the
+  // range: the spin boxes take the stored range so that the values fit, the redraw narrows it to the field's data
+  if (kv.contains("field")) {
+    int idx = ui.comboBox_Field->findText(kv["field"]);
+    ui.comboBox_Field->setCurrentIndex(idx >= 0 ? idx : 0);
+  }
+  if (kv.contains("field_range")) {
+    QStringList parts = kv["field_range"].split(' ', Qt::SkipEmptyParts);
+    if (parts.size() == 2) {
+      double lo = parts[0].toDouble(), hi = parts[1].toDouble();
+      ui.doubleSpinBox_FieldMin->setRange(std::min(lo, hi), std::max(lo, hi));
+      ui.doubleSpinBox_FieldMax->setRange(std::min(lo, hi), std::max(lo, hi));
+      ui.doubleSpinBox_FieldMin->setValue(lo);
+      ui.doubleSpinBox_FieldMax->setValue(hi);
+    }
+  }
+
+  // the clipping plane: its point and normal as the fields show them, the offset along the normal as the slider
+  // has it (the extractors get point + offset x normal), the slider's range from the grid's extent as the quick
+  // clip buttons set it
+  {
+    vec3_t point(ui.lineEditClipX->text().toDouble(), ui.lineEditClipY->text().toDouble(), ui.lineEditClipZ->text().toDouble());
+    vec3_t normal(ui.lineEditClipNX->text().toDouble(), ui.lineEditClipNY->text().toDouble(), ui.lineEditClipNZ->text().toDouble());
+    double offset = ui.lineEditOffset->text().toDouble();
+    vec("clip_point", point);
+    vec("clip_normal", normal);
+    num("clip_offset", offset);
+    m_ClipBBoxCentre = point;
+    m_ClipNormal     = normal;
+    m_ClipAxisExtent = 1.0;
+    if (m_Grid->GetNumberOfPoints() > 0) {
+      double bounds[6];
+      m_Grid->GetBounds(bounds);
+      m_ClipAxisExtent = fabs(normal[0])*0.5*(bounds[1] - bounds[0]) + fabs(normal[1])*0.5*(bounds[3] - bounds[2]) + fabs(normal[2])*0.5*(bounds[5] - bounds[4]);
+    }
+    QLineEdit *edits[7] = { ui.lineEditClipX, ui.lineEditClipY, ui.lineEditClipZ, ui.lineEditClipNX, ui.lineEditClipNY, ui.lineEditClipNZ, ui.lineEditOffset };
+    double values[7] = { point[0], point[1], point[2], normal[0], normal[1], normal[2], offset };
+    for (int i = 0; i < 7; ++i) {
+      edits[i]->blockSignals(true);
+      edits[i]->setText(QString::number(values[i]));
+      edits[i]->blockSignals(false);
+    }
+    int slider = 0;
+    if (m_ClipAxisExtent > 1e-10) {
+      slider = qBound(-100, int(offset/m_ClipAxisExtent*100.0), 100);
+    }
+    ui.horizontalSliderClipOffset->blockSignals(true);
+    ui.horizontalSliderClipOffset->setValue(slider);
+    ui.horizontalSliderClipOffset->blockSignals(false);
+    setClipOrigin(point + offset*normal);
+    setClipNormal(normal);
+    check("clip", ui.checkBoxClip);
+  }
+
+  // the camera (zoomAll has just reset it on the grid); the actions' slots apply the axes, the edges and the projection
+  {
+    vtkCamera *cam = getRenderer()->GetActiveCamera();
+    vec3_t position(cam->GetPosition()), focal(cam->GetFocalPoint()), up(cam->GetViewUp());
+    double angle = cam->GetViewAngle(), scale = cam->GetParallelScale();
+    vec("camera_position", position);
+    vec("camera_focal_point", focal);
+    vec("camera_view_up", up);
+    num("camera_view_angle", angle);
+    num("camera_parallel_scale", scale);
+    if ((position - focal).abs() > 0 && up.abs() > 0 && angle > 0 && scale > 0) {
+      cam->SetPosition(position.data());
+      cam->SetFocalPoint(focal.data());
+      cam->SetViewUp(up.data());
+      cam->SetViewAngle(angle);
+      cam->SetParallelScale(scale);
+      cam->OrthogonalizeViewUp();
+    }
+    QAction *actions[3] = { ui.actionViewOrthogonal, ui.actionViewAxes, ui.actionViewMeshEdges };
+    const char *keys[3] = { "orthogonal", "axes", "mesh_edges" };
+    for (int i = 0; i < 3; ++i) {
+      bool on = actions[i]->isChecked();
+      flag(keys[i], on);
+      actions[i]->blockSignals(true);
+      actions[i]->setChecked(on);
+      actions[i]->blockSignals(false);
+    }
+  }
+  forceUpdateActors();
+  setViewingMode();
+  setAxesVisibility();
+  setMeshEdgeVisibility();
+  getRenderer()->ResetCameraClippingRange();
+  getRenderWindow()->Render();
+}
+
 void GuiMainWindow::openPhysicalBoundaryConditions()
 {
   m_PhysicalBoundaryConditionsMap.clear();
@@ -1037,9 +1971,9 @@ void GuiMainWindow::openPhysicalBoundaryConditions()
   QStringList lines = buffer.split("\n");
   foreach (QString line, lines) {
     line = line.trimmed();
-    QStringList parts = line.split(";", QString::SkipEmptyParts);
+    QStringList parts = line.split(";", Qt::SkipEmptyParts);
     if (parts.size() > 0) {
-      QStringList words = parts[0].split(" ", QString::SkipEmptyParts);
+      QStringList words = parts[0].split(" ", Qt::SkipEmptyParts);
       int index = words[0].trimmed().toInt();
       QString name = words[1].trimmed();
       QString type = words[2].trimmed();
@@ -1103,7 +2037,16 @@ void GuiMainWindow::saveBC()
   QString buffer("");
   QTextStream f(&buffer, QIODevice::WriteOnly);
   f << "\n";
-  foreach (int i, m_AllBoundaryCodes) {
+  // every code with a name is written, not only those on a surface cell right now: after the shell layer the wall
+  // triangles are prism bases and only the far field and the layer top remain as surface cells, so a layer case lost
+  // its wall names and a --from-case rerun failed on the rules ("unknown boundary name", 2026-10-26)
+  QSet<int> codes = m_AllBoundaryCodes;
+  foreach (int i, m_bcmap.keys()) {
+    if (i > 0) codes.insert(i);
+  }
+  QList<int> sorted_codes = codes.values();
+  std::sort(sorted_codes.begin(), sorted_codes.end());
+  foreach (int i, sorted_codes) {
     BoundaryCondition bc = m_bcmap[i];
     f << i << " " << bc.getName() << " " << bc.getType() << "\n";
   }
@@ -1174,10 +2117,13 @@ void GuiMainWindow::open(QString file_name, bool update_current_filename)
   }
   if (!no_case_file) {
     if(!m_XmlHandler->openXml(file_name)) {
-      auto _file_name = qPrintable(file_name);
+      if (m_BatchMode) {
+        EG_ERR_RETURN("Error reading enGrid case file: " + file_name);
+      }
       QMessageBox::critical(this, tr("Open failed"), tr("Error reading enGrid case file:\n%1").arg(file_name));
       return;
     }
+    m_SettingsDirectory = QFileInfo(file_name).absolutePath();   // the settings of this run come from the case: a geometry source's relative file is looked for beside it (a --from-case batch run keeps its output case elsewhere)
   }
   if(update_current_filename) {
     GuiMainWindow::setCwd(QFileInfo(file_name).absolutePath());
@@ -1191,19 +2137,30 @@ void GuiMainWindow::open(QString file_name, bool update_current_filename)
     }
   }
   openGrid(grid_file_name);
+  if (m_FeatureTree) {
+    // m_Grid was the background geometry a moment ago and is the working mesh now; the ids
+    // which came out of the .vtu are a warm start and are validated against the tree
+    m_FeatureTree->imprintGeometric(m_Grid);
+    // the lines the case's angle has and the saved types do not know (a case saved with another angle): nodes
+    // right on them adopt them; the node types follow at the next surface operation (2026-10-22)
+    m_FeatureTree->adoptEntitiesNearLines(m_Grid, 0.2);
+  }
   openBC();
   openPhysicalBoundaryConditions();
+  if (update_current_filename) {
+    // the view the case was saved with (not on an undo/redo step: the view stays where the user has it)
+    restoreViewSettings();
+  }
   // update current filename
   if(update_current_filename) m_CurrentFilename = stripFromExtension(file_name) + ".egc";
-  setWindowTitle(m_CurrentFilename + " - enGrid - " + QString("%1").arg(m_CurrentOperation) );
+  setWindowTitle(m_CurrentFilename + " - enGrid");
   setUnsaved(false);
 
   if(update_current_filename) {
     this->addRecentFile(file_name,QDateTime::currentDateTime());
     m_qset.setValue("LatestFile",file_name);
-    resetOperationCounter();
-    quickSave();
   }
+  undoClear();   // another case: the history of the previous one goes
 }
 
 QString GuiMainWindow::saveAs(QString file_name, bool update_current_filename)
@@ -1225,8 +2182,9 @@ QString GuiMainWindow::saveAs(QString file_name, bool update_current_filename)
   }
   saveBC();
   savePhysicalBoundaryConditions();
+  storeViewSettings();
   m_XmlHandler->saveXml(file_name);
-  setWindowTitle(m_CurrentFilename + " - enGrid - " + QString("%1").arg(m_CurrentOperation) );
+  setWindowTitle(m_CurrentFilename + " - enGrid");
   setUnsaved(false);
   if(update_current_filename) {
     QApplication::restoreOverrideCursor();
@@ -1272,7 +2230,7 @@ void GuiMainWindow::saveAs()
   QFileInfo file_info(m_CurrentFilename);
   dialog.selectFile(file_info.completeBaseName() + ".egc");
   dialog.setAcceptMode(QFileDialog::AcceptSave);
-  dialog.setConfirmOverwrite(true);
+  dialog.setOption(QFileDialog::DontConfirmOverwrite, false);
   if (dialog.exec()) {
     QApplication::setOverrideCursor(QCursor(Qt::WaitCursor));
     QStringList selected_files = dialog.selectedFiles();
@@ -1286,9 +2244,6 @@ void GuiMainWindow::saveAs()
       QFile geo_file(old_geo_file);
       geo_file.copy(new_geo_file);
       saveAs(file_name);
-      //for the undo/redo operations
-      resetOperationCounter();
-      quickSave();
     }
   }
   QApplication::restoreOverrideCursor();
@@ -1297,14 +2252,16 @@ void GuiMainWindow::saveAs()
 void GuiMainWindow::updateStatusBar()
 {
   QString num, txt = "enGrid is currently busy with an operation ...";
-  if (!m_Busy) {
-    txt = "";
-  }
-  if (!tryLock()) {
+  if (m_Busy || !tryLock()) {
+    // an operation owns the grid (busy is set before its thread starts, so the lock may still be free): no counting now
+    if (!m_Busy) {
+      txt = "";
+    }
     m_StatusLabel->setText(txt);
     ui.label_node_cell_info->setText(txt);
     return;
   }
+  txt = "";   // a4970471 moved the reset into the branch above: every idle line began with the busy text
   vtkIdType Ncells = m_Grid->GetNumberOfCells();
   vtkIdType Nnodes = m_Grid->GetNumberOfPoints();
   vtkIdType Ntris  = 0;
@@ -1337,6 +2294,9 @@ void GuiMainWindow::updateStatusBar()
   num.setNum(Nquads); txt += num + " quads, ";
   num.setNum(Nplgs);  txt += num + " polys), ";
   num.setNum(Nnodes); txt += num + " nodes";
+  if (m_UndoEnabled) {
+    txt += ", " + m_UndoStack.summary();
+  }
 
   if(ui.radioButton_CellPicker->isChecked())
   {
@@ -1389,6 +2349,12 @@ void GuiMainWindow::updateStatusBar()
       pick_txt += " node_specified_density=" + tmp;
       EG_VTKDCN(vtkCharArray_t, node_type, m_Grid, "node_type");
       pick_txt += " type=" + QString(VertexType2Str( node_type->GetValue(id_node)));
+      if (vtkDataArray *layer_type = m_Grid->GetPointData()->GetArray("node_layer_type")) {
+        static const char *layer_names[] = { "none", "normal", "edge", "corner" };
+        int t = std::max(0, std::min(3, int(layer_type->GetComponent(id_node, 0))));
+        pick_txt += QString(" layer type=%1").arg(layer_names[t]);
+        if (vtkDataArray *fe = m_Grid->GetPointData()->GetArray("node_feature_edges")) pick_txt += QString(" feature edges=%1").arg(int(fe->GetComponent(id_node, 0)));
+      }
       tmp.setNum(id_node);
       pick_txt += " id_node=" + tmp;
     }
@@ -1415,6 +2381,12 @@ void GuiMainWindow::selectBoundaryCodes()
 
 void GuiMainWindow::updateBoundaryCodes(bool all_on)
 {
+  if (QThread::currentThread() != thread()) {
+    // called from an operation's thread (the repair stage loads shell after shell into the grid): the display filter
+    // belongs to the GUI thread, so it is done there and the operation waits for it
+    QMetaObject::invokeMethod(this, [this, all_on]() { updateBoundaryCodes(all_on); }, Qt::BlockingQueuedConnection);
+    return;
+  }
   try {
     m_AllBoundaryCodes.clear();
     EG_VTKDCC(vtkIntArray, cell_code, m_Grid, "cell_code");
@@ -1464,6 +2436,24 @@ void GuiMainWindow::setAxesVisibility()
   } else {
     m_Axes->VisibilityOff();
   }
+  getRenderWindow()->Render();
+}
+
+void GuiMainWindow::setMeshEdgeVisibility()
+{
+  //
+  // The edges are drawn one pixel wide whatever the cell is. On a patch tessellated with
+  // long thin triangles -- a CAD cylinder is the usual case -- the two edges of a sliver
+  // cover the whole triangle as soon as its projected width falls below about two pixels,
+  // and the surface turns into a solid blue mass which zooming in makes worse, not better.
+  //
+  int on = ui.actionViewMeshEdges->isChecked() ? 1 : 0;
+  m_SurfaceActor->GetProperty()->SetEdgeVisibility(on);
+  m_TetraActor->GetProperty()->SetEdgeVisibility(on);
+  m_PyramidActor->GetProperty()->SetEdgeVisibility(on);
+  m_WedgeActor->GetProperty()->SetEdgeVisibility(on);
+  m_HexaActor->GetProperty()->SetEdgeVisibility(on);
+  m_PolyhedraActor->GetProperty()->SetEdgeVisibility(on);
   getRenderWindow()->Render();
 }
 
@@ -1594,19 +2584,81 @@ void GuiMainWindow::pickCallBack
   THIS->updateStatusBar();
 }
 
+void GuiMainWindow::nodeKeyCallBack
+(
+  vtkObject *caller,
+  unsigned long int eid,
+  void *clientdata,
+  void *calldata
+)
+{
+  eid = eid; calldata = calldata;
+  vtkRenderWindowInteractor *rwi = static_cast<vtkRenderWindowInteractor*>(caller);
+  if (!rwi) return;
+  GuiMainWindow *gmw = static_cast<GuiMainWindow*>(clientdata);
+  if (rwi->GetKeyCode() == 'k') {
+    // 'k': report the camera to the terminal, so a "cannot zoom in" can be diagnosed.
+    // Not 'c' (Check surface integrity), and not j/t/c/a which vtkInteractorStyleSwitch
+    // uses, nor the v/s/e/d/i/b of the menu.
+    vtkRenderer *ren = gmw->getRenderer();
+    vtkCamera *cam = ren->GetActiveCamera();
+    double cr[2];
+    cam->GetClippingRange(cr);
+    double b[6];
+    ren->ComputeVisiblePropBounds(b);
+    cerr << "camera: " << (cam->GetParallelProjection() ? "parallel" : "perspective")
+         << "  distance to focal point " << cam->GetDistance()
+         << "  clipping range " << cr[0] << " .. " << cr[1]
+         << "  near/distance " << cr[0]/max(cam->GetDistance(), 1e-30) << endl;
+    cerr << "        position (" << cam->GetPosition()[0] << "," << cam->GetPosition()[1] << "," << cam->GetPosition()[2] << ")"
+         << "  focal point (" << cam->GetFocalPoint()[0] << "," << cam->GetFocalPoint()[1] << "," << cam->GetFocalPoint()[2] << ")"
+         << "  parallel scale " << cam->GetParallelScale()
+         << "  view angle " << cam->GetViewAngle() << endl;
+    cerr << "        visible prop bounds x " << b[0] << ".." << b[1]
+         << "  y " << b[2] << ".." << b[3] << "  z " << b[4] << ".." << b[5]
+         << "  (near plane tolerance " << ren->GetNearClippingPlaneTolerance() << ")" << endl;
+    return;
+  }
+  if (rwi->GetKeyCode() == 'z') {
+    // 'z': frame the picked object, which is the way to inspect a node without flying into
+    // the middle of the far field -- dolly moves towards the focal point, not towards the pick
+    gmw->zoomOnPickedObject();
+    return;
+  }
+  if (rwi->GetKeyCode() != 'n') return;
+  int x = rwi->GetEventPosition()[0];
+  int y = rwi->GetEventPosition()[1];
+  vtkIdType id_node = gmw->pickNearestNode(x, y, gmw->getRenderer());
+  if (id_node >= 0) {
+    gmw->pickPoint(id_node);
+    gmw->updateStatusBar();
+    gmw->getRenderWindow()->Render();
+    gmw->infoPoint(id_node);
+  } else {
+    cout << "no node found near cursor" << endl;
+  }
+}
+
 vtkIdType GuiMainWindow::getPickedCell()
 {
   if(!ui.radioButton_CellPicker->isChecked()) return(-1);
 
   vtkIdType picked_cell = -1;
   if (m_Grid->GetNumberOfCells() > 0) {
-    m_BCodesFilter->Update();
-    if (m_BCodesFilter->GetOutput()->GetNumberOfCells() > 0) {
-      EG_VTKDCC(vtkLongArray_t, cell_index, m_BCodesFilter->GetOutput(), "cell_index");
+    // as for the points: read the id from the data set which is rendered. The cell order
+    // happens to be identical for a surface-only grid, but not once the grid holds volume
+    // cells and the surface filter extracts their boundary faces.
+    m_SurfaceFilter->Update();
+    vtkPolyData *rendered_cells = m_SurfaceFilter->GetOutput();
+    if (rendered_cells->GetNumberOfCells() > 0) {
+      EG_VTKDCC(vtkLongArray_t, cell_index, rendered_cells, "cell_index");
       if (m_UseVTKInteractor) {
         picked_cell = m_CellPicker->GetCellId();
-        if (picked_cell >= 0) {
+        if (picked_cell >= 0 && picked_cell < rendered_cells->GetNumberOfCells()
+            && m_CellPicker->GetDataSet() == rendered_cells) {
           picked_cell = cell_index->GetValue(picked_cell);
+        } else {
+          picked_cell = -1;
         }
       } else {
         picked_cell = m_PickedCell;
@@ -1622,13 +2674,26 @@ vtkIdType GuiMainWindow::getPickedPoint()
 
   vtkIdType picked_point = -1;
   if (m_Grid->GetNumberOfCells() > 0) {
-    m_BCodesFilter->Update();
-    if (m_BCodesFilter->GetOutput()->GetNumberOfCells() > 0) {
-      EG_VTKDCN(vtkLongArray_t, node_index, m_BCodesFilter->GetOutput(), "node_index");
+    //
+    // The id has to be looked up in the data set which is actually rendered and therefore
+    // picked -- the output of m_SurfaceFilter -- and not in the output of m_BCodesFilter one
+    // stage earlier. vtkDataSetSurfaceFilter keeps the cells in order, which is why the cell
+    // picker survives the same mistake, but it compacts and REORDERS the points: on a
+    // 2715 node case only 4 of them keep their index. Reading node_index at the picked
+    // position in the earlier data set therefore returned an unrelated node somewhere else
+    // on the model, and the marker was drawn there.
+    //
+    m_SurfaceFilter->Update();
+    vtkPolyData *rendered = m_SurfaceFilter->GetOutput();
+    if (rendered->GetNumberOfPoints() > 0) {
+      EG_VTKDCN(vtkLongArray_t, node_index, rendered, "node_index");
       if (m_UseVTKInteractor) {
         picked_point = m_PointPicker->GetPointId();
-        if (picked_point >= 0) {
+        if (picked_point >= 0 && picked_point < rendered->GetNumberOfPoints()
+            && m_PointPicker->GetDataSet() == rendered) {
           picked_point = node_index->GetValue(picked_point);
+        } else {
+          picked_point = -1;   // nothing was hit, or a different actor was
         }
       } else {
         picked_point = m_PickedPoint;
@@ -1636,6 +2701,60 @@ vtkIdType GuiMainWindow::getPickedPoint()
     }
   }
   return picked_point;
+}
+
+vtkIdType GuiMainWindow::pickNearestNode(int x, int y, vtkRenderer *ren)
+{
+  m_BCodesFilter->Update();
+  if (m_BCodesFilter->GetOutput()->GetNumberOfCells() == 0) return -1;
+  // Use CellPicker: correctly handles occlusion and picks only visible surface
+  if (!m_CellPicker->Pick(x, y, 0, ren)) return -1;
+  vtkIdType id_pick = m_CellPicker->GetCellId();
+  if (id_pick < 0) return -1;
+  // Map filtered output cell index to grid cell index
+  vtkLongArray_t *cell_index = dynamic_cast<vtkLongArray_t*>(
+    m_BCodesFilter->GetOutput()->GetCellData()->GetArray("cell_index"));
+  if (!cell_index || id_pick >= cell_index->GetNumberOfTuples()) return -1;
+  vtkIdType id_cell = cell_index->GetValue(id_pick);
+  // Find the vertex in the picked cell closest to the 3D pick position
+  double pick_pos[3];
+  m_CellPicker->GetPickPosition(pick_pos);
+  EG_GET_CELL(id_cell, m_Grid);
+  vtkIdType id_closest = -1;
+  double min_dist2 = 1e99;
+  for (int i = 0; i < num_pts; ++i) {
+    double xp[3];
+    m_Grid->GetPoint(pts[i], xp);
+    double d2 = 0;
+    for (int k = 0; k < 3; ++k) { double d = xp[k] - pick_pos[k]; d2 += d*d; }
+    if (d2 < min_dist2) { min_dist2 = d2; id_closest = pts[i]; }
+  }
+  return id_closest;
+}
+
+void GuiMainWindow::infoPoint(vtkIdType id_node)
+{
+  ShowInfo info(false, id_node, m_PickedCell);
+  info();
+}
+
+vtkIdType GuiMainWindow::pickNearestCell(int x, int y, vtkRenderer *ren)
+{
+  m_BCodesFilter->Update();
+  if (m_BCodesFilter->GetOutput()->GetNumberOfCells() == 0) return -1;
+  if (!m_CellPicker->Pick(x, y, 0, ren)) return -1;
+  vtkIdType id_pick = m_CellPicker->GetCellId();
+  if (id_pick < 0) return -1;
+  vtkLongArray_t *cell_index = dynamic_cast<vtkLongArray_t*>(
+    m_BCodesFilter->GetOutput()->GetCellData()->GetArray("cell_index"));
+  if (!cell_index || id_pick >= cell_index->GetNumberOfTuples()) return -1;
+  return cell_index->GetValue(id_pick);
+}
+
+void GuiMainWindow::infoCell(vtkIdType id_cell)
+{
+  ShowInfo info(true, m_PickedPoint, id_cell);
+  info();
 }
 
 void GuiMainWindow::changeSurfaceOrientation()
@@ -1839,9 +2958,7 @@ void GuiMainWindow::callFixSTL()
   FixSTL *fix;
   fix = new FixSTL();
   fix->setLockGui();
-  (*fix)();
-  updateBoundaryCodes(false);
-  updateActors();
+  (*fix)();   // the view follows in operationFinished
 }
 
 void GuiMainWindow::callDeletePickedPoint()
@@ -1864,7 +2981,7 @@ void GuiMainWindow::configure()
     // so that the options menu isn't empty at first start.
     try {
       GridSmoother tmp01;
-      GuiCreateBoundaryLayer tmp02;
+      CreateBoundaryLayer tmp02;
       //TriSurfaceProjection tmp03;
       SurfaceMesher tmp04;
       UpdateDesiredMeshDensity tmp05;
@@ -1881,8 +2998,7 @@ void GuiMainWindow::configure()
   GuiSettingsViewer settings(&m_qset);
   settings.CreateViewer();
   settings.exec();
-
-  getSet("General","enable undo+redo",false,m_undo_redo_enabled);
+  applyUndoSettings();
 }
 
 void GuiMainWindow::about()
@@ -1947,8 +3063,8 @@ void GuiMainWindow::about()
 void GuiMainWindow::getAllBoundaryCodes(QVector<int> &bcs)
 {
   bcs.resize(m_AllBoundaryCodes.size());
-  qCopy(m_AllBoundaryCodes.begin(), m_AllBoundaryCodes.end(), bcs.begin());
-  qSort(bcs);
+  std::copy(m_AllBoundaryCodes.begin(), m_AllBoundaryCodes.end(), bcs.begin());
+  std::sort(bcs.begin(), bcs.end());
 }
 
 QSet<int> GuiMainWindow::getAllBoundaryCodes()
@@ -2036,6 +3152,13 @@ void GuiMainWindow::storeCadInterfaces(bool nosave)
     resetCadInterfaces();
     CgalTriCadInterface *cad = new CgalTriCadInterface(m_Grid);
     setUniversalCadInterface(cad);
+    //
+    // The feature tree has the same lifetime and the same source grid as the CAD interface:
+    // this function is what declares m_Grid to be the geometry. At this moment the working
+    // mesh IS that grid, so every node gets its entity exactly, with no geometric lookup.
+    //
+    m_FeatureTree = new FeatureTree(m_Grid);
+    m_FeatureTree->imprintExact(m_Grid);
     if (!nosave) {
       save();
       saveGrid(m_Grid, m_CurrentFilename + ".geo");
@@ -2046,6 +3169,63 @@ void GuiMainWindow::storeCadInterfaces(bool nosave)
   }
 }
 
+double GuiMainWindow::featureAngle()
+{
+  QString text = getXmlSection("engrid/surface/feature_angle").trimmed();
+  bool ok = false;
+  double angle = text.toDouble(&ok);
+  if (ok && angle > 0) {
+    return angle;
+  }
+  //
+  // not in the case yet: the machine setting of enGrid before 2026-10-16 if the settings file has one, else 20
+  // degrees; written into the case, which owns it from now on (a case which is not loaded yet takes nothing)
+  //
+  angle = 20.0;
+  QSettings *qset = settings();
+  qset->beginGroup("surface meshing");
+  if (qset->contains("double/feature angle")) {
+    angle = qset->value("double/feature angle").toDouble();
+  }
+  qset->endGroup();
+  if (angle <= 0) {
+    angle = 20.0;
+  }
+  setXmlSection("engrid/surface/feature_angle", QString::number(angle));
+  if (!getXmlSection("engrid/surface/feature_angle").trimmed().isEmpty()) {
+    cout << "feature angle " << angle << " deg written into the case: it is a setting of the case, not of the machine" << endl;
+  }
+  return angle;
+}
+
+void GuiMainWindow::setFeatureAngle(double degrees)
+{
+  if (degrees <= 0) {
+    EG_ERR_RETURN("the feature angle must be positive (degrees)");
+  }
+  setXmlSection("engrid/surface/feature_angle", QString::number(degrees));
+  updateFeatureTree();
+}
+
+void GuiMainWindow::updateFeatureTree()
+{
+  if (!m_FeatureTree) {
+    return;
+  }
+  double angle = GeometryTools::deg2rad(featureAngle());
+  if (fabs(m_FeatureTree->featureAngle() - angle) < 1e-12) {
+    return;
+  }
+  cout << "feature angle " << GeometryTools::rad2deg(angle) << " deg: the feature tree and the CAD interface are built again from the geometry" << endl;
+  m_FeatureTree->rebuild();
+  m_FeatureTree->imprintGeometric(m_Grid);
+  m_FeatureTree->adoptEntitiesNearLines(m_Grid, 0.2);   // the lines a smaller angle adds; the node types follow at the next surface operation
+  CgalTriCadInterface *cad = new CgalTriCadInterface(m_FeatureTree->backgroundGrid());
+  delete m_UniCadInterface;
+  m_UniCadInterface = NULL;
+  setUniversalCadInterface(cad);
+}
+
 void GuiMainWindow::setUniversalCadInterface(CadInterface *cad_interface)
 {
   m_UniCadInterface = cad_interface;
@@ -2054,6 +3234,8 @@ void GuiMainWindow::setUniversalCadInterface(CadInterface *cad_interface)
 
 void GuiMainWindow::resetCadInterfaces()
 {
+  delete m_FeatureTree;
+  m_FeatureTree = NULL;
   delete m_UniCadInterface;
   m_UniCadInterface = NULL;
   foreach (CadInterface* cad_interface, m_CadInterfaces) {
@@ -2180,6 +3362,7 @@ void GuiMainWindow::callInsertNewCell()
   vtkIdType id_cell = QInputDialog::getInt(this, tr("copy cell data from id_cell"),tr("copy cell data from id_cell:"), 0, 0, m_Grid->GetNumberOfCells(), 1, &ok4);
 #endif
   if (ok1 && ok2 && ok3 && ok4) {
+    undoSnapshot("InsertNewCell");
     EG_VTKSP( vtkUnstructuredGrid, new_grid );
     allocateGrid( new_grid, m_Grid->GetNumberOfCells() + 1, m_Grid->GetNumberOfPoints() );
     makeCopyNoAlloc(m_Grid, new_grid);
@@ -2203,6 +3386,7 @@ void GuiMainWindow::callMergeNodes()
   vtkIdType id_node2 = QInputDialog::getInt(this, tr("id_node2"),tr("id_node2:"), 0, 0, m_Grid->GetNumberOfPoints(), 1, &ok2);
 #endif
   if (ok1 && ok2) {
+    undoSnapshot("MergeNodes");
     EG_VTKSP( vtkUnstructuredGrid, new_grid );
     allocateGrid( new_grid, m_Grid->GetNumberOfCells(), m_Grid->GetNumberOfPoints() - 1 );
 
@@ -2236,7 +3420,7 @@ void GuiMainWindow::callMergeNodes()
     }
 
     for (vtkIdType id_cell = 0; id_cell < m_Grid->GetNumberOfCells(); ++id_cell) {
-      EG_GET_CELL(id_cell, m_Grid);
+      EG_GET_CELL_IDLIST(id_cell, m_Grid);
       for (int i = 0; i < num_pts; ++i) {
         ptIds->SetId(i, old2new_nodes[pts[i]]);
       }

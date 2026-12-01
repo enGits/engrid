@@ -1,0 +1,24 @@
+{
+  "name": "engrid",
+  "version": "2.0.0",
+  "description": "enGrid Qt/VTK GUI and batch mesher dependencies.",
+  "builtin-baseline": "95fa6fca4cec8e12aab6245fbd3fbb18b47c4418",
+  "dependencies": [
+    "cgal",
+    { "name": "qtbase", "default-features": false,
+      "features": ["freetype", "gui", "harfbuzz", "icu", "jpeg", "network", "opengl", "openssl", "pcre2", "png", "thread", "widgets"] },
+    { "name": "qtbase", "default-features": false, "features": ["windeployqt"], "platform": "windows" },
+    { "name": "qtbase", "default-features": false, "features": ["fontconfig", "xcb", "xcb-xlib", "xkbcommon-x11"], "platform": "linux" },
+    { "name": "vtk", "default-features": false, "features": ["opengl", "qt"] }
+  ],
+  "features": {
+    "openvdb": {
+      "description": "Level-set offset and shell meshing (enabled by the release presets)",
+      "dependencies": ["openvdb"]
+    },
+    "cgns": {
+      "description": "Optional CGNS export (not enabled in the existing default build)",
+      "dependencies": ["cgns"]
+    }
+  }
+}

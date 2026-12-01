@@ -47,7 +47,13 @@ private: // methods
 
 public:
 
-  RuleEdgeLengthSource(QString rule, vtkUnstructuredGrid *grid);
+  /**
+   * @param rule one rule of the surface mesh dialog (VertexMeshDensity::parseRules)
+   * @param grid the grid whose nodes the rule selects
+   * @param feature_nodes per node of grid: on a feature edge or corner -- for a <FEATURE> rule where the nodes
+   *        carry no entity of the feature tree yet (the tree sizing its own lines); NULL: ask the tree
+   */
+  RuleEdgeLengthSource(QString rule, vtkUnstructuredGrid *grid, const QVector<bool> *feature_nodes = NULL);
 
   virtual double edgeLength(vec3_t x);
 

@@ -25,6 +25,7 @@ class FoamWriter;
 
 #include "iooperation.h"
 #include "polymesh.h"
+#include "facemesh.h"
 
 /**
  * Writer for OpenFOAM poly-cell grids
@@ -42,14 +43,15 @@ protected: // attributes
   QList<QString>             m_CellZoneNames;
   QString                    m_FixedFileName;
   bool                       m_NoDialog;
+  bool                       m_Dualise;        ///< write the PolyMesh dual (tets dualised, prisms kept) instead of the primal cells
 
 protected: // methods
   
-  void writePoints(const PolyMesh &poly);
-  void writeFaces(const PolyMesh &poly);
-  void writeOwner(const PolyMesh &poly);
-  void writeNeighbour(const PolyMesh &poly);
-  void writeBoundary(const PolyMesh &poly);
+  void writePoints(const FaceMesh &poly);
+  void writeFaces(const FaceMesh &poly);
+  void writeOwner(const FaceMesh &poly);
+  void writeNeighbour(const FaceMesh &poly);
+  void writeBoundary(const FaceMesh &poly);
   void writeCellZones();
 
   bool    hasNeighbour(int bc);
@@ -67,6 +69,21 @@ protected: // methods
 public: // methods
   
   FoamWriter();
+
+  void setDualise(bool dualise) { m_Dualise = dualise; }
+
+  /// GUI: the one-go dual (Dualiser) of the current grid into a directory chosen by the user
+  void writeDual();
+
+  /// batch: write constant/polyMesh below an existing directory, no dialog
+  void writeToDirectory(QString dir) { setFixedFileName(dir); operate(); }
+
+  /// batch: write a given face-based mesh (e.g. the Dualiser's) as constant/polyMesh below an existing directory
+  void writeFaceMeshToDirectory(const FaceMesh &mesh, QString dir);
+
+  /// the file ParaView opens a case by: <dir>/<name of dir>.foam (empty)
+  static QString foamFileName(QString dir);
+  static void    touchFoamFile(QString dir);
   
 };
 

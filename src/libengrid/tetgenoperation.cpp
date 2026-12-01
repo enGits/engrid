@@ -20,6 +20,10 @@
 // ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 // 
 #include "tetgenoperation.h"
+
+#include <QElapsedTimer>
+#include <QSet>
+#include <algorithm>
 #include "engrid.h"
 #include "guimainwindow.h"
 #include "optimisenormalvector.h"
@@ -28,6 +32,8 @@
 
 TetGenOperation::TetGenOperation()
 {
+  m_NumHolePoints = 0;
+  m_SurfaceClosed = false;
   // The following code will be used once the option to start TetGen in a
   // separate process has been implemented
 
@@ -137,6 +143,180 @@ void TetGenOperation::copyToTetGen(tetgenio &tgio, vtkUnstructuredGrid *alt_grid
       }
     }
   }
+}
+
+int TetGenOperation::addHolePoints(tetgenio &tgio)
+{
+  m_SurfaceClosed = false;
+  QVector<vtkIdType> tris;
+  getAllCellsOfType(VTK_TRIANGLE, tris, m_Grid);
+  if (tris.isEmpty()) {
+    return 0;
+  }
+  MeshPartition part(m_Grid, true);
+  // connected components of the surface triangles
+  QHash<vtkIdType, int> component;
+  int num_components = 0;
+  foreach (vtkIdType id_start, tris) {
+    if (component.contains(id_start)) {
+      continue;
+    }
+    QList<vtkIdType> queue;
+    queue.append(id_start);
+    component[id_start] = num_components;
+    while (!queue.isEmpty()) {
+      vtkIdType id_cell = queue.takeFirst();
+      for (int i = 0; i < part.c2cGSize(id_cell); ++i) {
+        vtkIdType id_neigh = part.c2cGG(id_cell, i);
+        if (id_neigh >= 0 && isSurface(id_neigh, m_Grid) && !component.contains(id_neigh)) {
+          component[id_neigh] = num_components;
+          queue.append(id_neigh);
+        }
+      }
+    }
+    ++num_components;
+  }
+  // signed volume, openness and the largest triangle of every component
+  QVector<double>    volume(num_components, 0.0);
+  QVector<vec3_t>    area_sum(num_components, vec3_t(0,0,0));
+  QVector<double>    area_abs(num_components, 0.0);
+  QVector<vtkIdType> largest(num_components, -1);
+  QVector<double>    largest_area(num_components, -1.0);
+  foreach (vtkIdType id_cell, tris) {
+    int c = component[id_cell];
+    vec3_t n = GeometryTools::cellNormal(m_Grid, id_cell);   // area vector
+    vec3_t xc = cellCentre(m_Grid, id_cell);
+    volume[c] += (xc*n)/3.0;
+    area_sum[c] += n;
+    area_abs[c] += n.abs();
+    if (n.abs() > largest_area[c]) {
+      largest_area[c] = n.abs();
+      largest[c] = id_cell;
+    }
+  }
+  int outer = 0;
+  for (int c = 1; c < num_components; ++c) {
+    if (fabs(volume[c]) > fabs(volume[outer])) {
+      outer = c;
+    }
+  }
+  for (int c = 0; c < num_components; ++c) {
+    if (area_abs[c] <= 0 || area_sum[c].abs() > 1e-3*area_abs[c]) {
+      cout << "TetGen: surface component " << c << " is not closed -- no hole points, the classifying read-back is used" << endl;
+      return 0;
+    }
+  }
+  m_SurfaceClosed = true;
+  if (num_components < 2) {
+    cout << "TetGen: one closed surface component, no hole points needed" << endl;
+    return 0;
+  }
+  QVector<vec3_t> holes;
+  for (int c = 0; c < num_components; ++c) {
+    if (c == outer) {
+      continue;
+    }
+    vtkIdType id_cell = largest[c];
+    EG_GET_CELL(id_cell, m_Grid);
+    vec3_t x[3];
+    double e_min = 1e99;
+    for (int i = 0; i < 3; ++i) {
+      m_Grid->GetPoint(pts[i], x[i].data());
+    }
+    for (int i = 0; i < 3; ++i) {
+      e_min = min(e_min, (x[(i+1)%3] - x[i]).abs());
+    }
+    vec3_t n = GeometryTools::cellNormal(m_Grid, id_cell);
+    n.normalise();
+    // into the region the component encloses: against its normals if they point outward (positive volume)
+    vec3_t dir = (volume[c] > 0) ? -1.0*n : n;
+    holes.append(cellCentre(m_Grid, id_cell) + 0.05*e_min*dir);
+  }
+  tgio.numberofholes = holes.size();
+  tgio.holelist = new REAL [3*holes.size()];
+  for (int i = 0; i < holes.size(); ++i) {
+    for (int j = 0; j < 3; ++j) {
+      tgio.holelist[3*i + j] = holes[i][j];
+    }
+  }
+  cout << "TetGen: " << num_components << " surface components, " << holes.size() << " hole point(s) for the inner shells" << endl;
+  return holes.size();
+}
+
+bool TetGenOperation::copyFromTetGenDirect(tetgenio &tgio)
+{
+  vtkIdType N_in = m_Grid->GetNumberOfPoints();
+  if (tgio.numberofpoints < N_in) {
+    return false;
+  }
+  double bbox[6];
+  m_Grid->GetBounds(bbox);
+  double tol = 1e-10*sqrt(sqr(bbox[1]-bbox[0]) + sqr(bbox[3]-bbox[2]) + sqr(bbox[5]-bbox[4]));
+  for (vtkIdType id_node = 0; id_node < N_in; ++id_node) {
+    vec3_t x;
+    m_Grid->GetPoint(id_node, x.data());
+    for (int i = 0; i < 3; ++i) {
+      if (fabs(tgio.pointlist[3*id_node + i] - x[i]) > tol) {
+        cout << "TetGen: input point " << id_node << " not preserved -- the classifying read-back is used" << endl;
+        return false;
+      }
+    }
+  }
+  QVector<vtkIdType> tris;
+  getAllCellsOfType(VTK_TRIANGLE, tris, m_Grid);
+  // TetGen's boundary faces must be the grid's triangles (as node sets); a merged and retriangulated coplanar facet
+  // would leave open faces between tets and prisms
+  if (tgio.numberoftrifaces != tris.size()) {
+    cout << "TetGen: " << tgio.numberoftrifaces << " boundary faces for " << tris.size() << " input triangles -- the classifying read-back is used" << endl;
+    return false;
+  }
+  {
+    QSet<QString> input_faces;
+    foreach (vtkIdType id_cell, tris) {
+      EG_GET_CELL(id_cell, m_Grid);
+      QVector<vtkIdType> n(3);
+      for (int i = 0; i < 3; ++i) n[i] = pts[i];
+      std::sort(n.begin(), n.end());
+      input_faces.insert(QString("%1,%2,%3").arg(n[0]).arg(n[1]).arg(n[2]));
+    }
+    for (int i = 0; i < tgio.numberoftrifaces; ++i) {
+      QVector<vtkIdType> n(3);
+      for (int j = 0; j < 3; ++j) n[j] = tgio.trifacelist[3*i + j];
+      std::sort(n.begin(), n.end());
+      if (!input_faces.contains(QString("%1,%2,%3").arg(n[0]).arg(n[1]).arg(n[2]))) {
+        cout << "TetGen: boundary face " << i << " is not an input triangle (retriangulated facet) -- the classifying read-back is used" << endl;
+        return false;
+      }
+    }
+  }
+  EG_VTKSP(vtkUnstructuredGrid, new_grid);
+  allocateGrid(new_grid, tris.size() + tgio.numberoftetrahedra, tgio.numberofpoints);
+  for (vtkIdType id_node = 0; id_node < N_in; ++id_node) {
+    vec3_t x;
+    m_Grid->GetPoint(id_node, x.data());
+    new_grid->GetPoints()->SetPoint(id_node, x.data());
+    copyNodeData(m_Grid, id_node, new_grid, id_node);
+  }
+  for (vtkIdType id_node = N_in; id_node < tgio.numberofpoints; ++id_node) {
+    new_grid->GetPoints()->SetPoint(id_node, tgio.pointlist[3*id_node], tgio.pointlist[3*id_node + 1], tgio.pointlist[3*id_node + 2]);
+  }
+  foreach (vtkIdType id_cell, tris) {
+    EG_GET_CELL(id_cell, m_Grid);
+    vtkIdType tri_pts[3] = { pts[0], pts[1], pts[2] };
+    vtkIdType id_new = new_grid->InsertNextCell(VTK_TRIANGLE, 3, tri_pts);
+    copyCellData(m_Grid, id_cell, new_grid, id_new);
+  }
+  EG_VTKDCC(vtkIntArray, cell_code, new_grid, "cell_code");
+  for (int i = 0; i < tgio.numberoftetrahedra; ++i) {
+    vtkIdType pts[4];
+    for (int j = 0; j < 4; ++j) {
+      pts[j] = tgio.tetrahedronlist[4*i + j];
+    }
+    vtkIdType id_new = new_grid->InsertNextCell(VTK_TETRA, 4, pts);
+    cell_code->SetValue(id_new, 0);
+  }
+  makeCopy(new_grid, m_Grid);
+  return true;
 }
 
 void TetGenOperation::copyFromTetGen(tetgenio &tgio)
@@ -278,18 +458,33 @@ void TetGenOperation::readSettings()
   QString buffer = GuiMainWindow::pointer()->getXmlSection("engrid/surface/settings");
   if(!buffer.isEmpty()) {
     QTextStream in(&buffer, QIODevice::ReadOnly);
-    in >> m_MaximalEdgeLength;
+    // settings format v2 (2026): leading "v2" token, boundary states as "code state" pairs
+    QString first_token;
+    in >> first_token;
+    bool new_format = (first_token == "v2");
+    if (new_format) {
+      in >> m_MaximalEdgeLength;
+    } else {
+      m_MaximalEdgeLength = first_token.toDouble();
+    }
     in >> m_MinimalEdgeLength;
     in >> m_GrowthFactor;
     in >> m_NodesPerQuarterCircle;
     int num_bcs;
     in >> num_bcs;
-    int check_state;
     for (int i = 0; i < num_bcs; ++i) {
+      int check_state;
+      if (new_format) {
+        int code;
+        in >> code;
+      }
       in >> check_state;
     }
     in >> m_2dFeatureResolution;
     in >> m_3dFeatureResolution;
+  }
+  if (m_MaximalEdgeLength <= 0) {
+    EG_ERR_RETURN("TetGen: the maximal edge length in the surface settings must be positive (it bounds the tetrahedron volume)");
   }
 
   m_ELSManager.read();
@@ -314,17 +509,201 @@ QString TetGenOperation::qualityText()
   return QString("1.4") + "/" + alpha_txt;
 }
 
+int TetGenOperation::copyToTetGenForRefinement(tetgenio &tgio)
+{
+  // refinement input (-r): points, tetrahedra, the boundary triangles as trifaces with their codes, and one maximal
+  // volume per tetrahedron from the edge length sources at its centroid
+  EG_VTKDCC(vtkIntArray, cell_code, m_Grid, "cell_code");
+  EG_VTKDCC(vtkIntArray, cell_orgdir, m_Grid, "cell_orgdir");
+  EG_VTKDCC(vtkIntArray, cell_curdir, m_Grid, "cell_curdir");
+  EG_VTKDCC(vtkIntArray, cell_voldir, m_Grid, "cell_voldir");
+  tgio.initialize();
+  tgio.numberofpoints = m_Grid->GetNumberOfPoints();
+  tgio.pointlist = new REAL [3*tgio.numberofpoints];
+  for (vtkIdType id_node = 0; id_node < m_Grid->GetNumberOfPoints(); ++id_node) {
+    vec3_t x;
+    m_Grid->GetPoint(id_node, x.data());
+    for (int i = 0; i < 3; ++i) {
+      tgio.pointlist[3*id_node + i] = x[i];
+    }
+  }
+  QList<vtkIdType> triangles, tetrahedra;
+  for (vtkIdType id_cell = 0; id_cell < m_Grid->GetNumberOfCells(); ++id_cell) {
+    if      (m_Grid->GetCellType(id_cell) == VTK_TRIANGLE) triangles.append(id_cell);
+    else if (m_Grid->GetCellType(id_cell) == VTK_TETRA)    tetrahedra.append(id_cell);
+    else {
+      EG_BUG;
+    }
+  }
+  if (tetrahedra.isEmpty()) {
+    EG_ERR_RETURN("TetGen refinement needs an existing tetrahedral mesh");
+  }
+  tgio.numberoftrifaces = triangles.size();
+  tgio.trifacelist = new int [3*triangles.size()];
+  tgio.trifacemarkerlist = new int [triangles.size()];
+  {
+    int i = 0;
+    foreach (vtkIdType id_cell, triangles) {
+      m_OrgDir = cell_orgdir->GetValue(id_cell);
+      m_CurDir = cell_curdir->GetValue(id_cell);
+      m_VolDir = cell_voldir->GetValue(id_cell);
+      EG_GET_CELL(id_cell, m_Grid);
+      for (int j = 0; j < 3; ++j) {
+        tgio.trifacelist[3*i + j] = pts[j];
+      }
+      tgio.trifacemarkerlist[i] = cell_code->GetValue(id_cell);
+      ++i;
+    }
+  }
+  // every boundary edge as a segment: in -r mode TetGen has no facets, and an edge between two coplanar boundary
+  // faces would otherwise be a free constrained-Delaunay edge that the refinement may flip (open faces against the
+  // prism layer at 655k tets, 2026-09-25)
+  {
+    QSet<qint64> edges;
+    foreach (vtkIdType id_cell, triangles) {
+      EG_GET_CELL(id_cell, m_Grid);
+      for (int j = 0; j < 3; ++j) {
+        vtkIdType a = pts[j], b = pts[(j+1)%3];
+        if (a > b) qSwap(a, b);
+        edges.insert((qint64(a) << 32) | qint64(b));
+      }
+    }
+    tgio.numberofedges = edges.size();
+    tgio.edgelist = new int [2*edges.size()];
+    int i = 0;
+    foreach (qint64 e, edges) {
+      tgio.edgelist[2*i]     = int(e >> 32);
+      tgio.edgelist[2*i + 1] = int(e & 0xffffffff);
+      ++i;
+    }
+  }
+  tgio.numberoftetrahedra = tetrahedra.size();
+  tgio.numberofcorners = 4;
+  tgio.tetrahedronlist = new int [4*tetrahedra.size()];
+  tgio.tetrahedronvolumelist = new REAL [tetrahedra.size()];
+  const double regular_tet_factor = 1.0/(6.0*sqrt(2.0));   // volume of the regular tetrahedron with edge 1
+  const double bound_edge_factor = 1.2;   // a volume bound yields tets at ~0.85 of the bound's edge (the -m metric yields ~1.7 x the metric)
+  int num_violating = 0;
+  {
+    int i = 0;
+    foreach (vtkIdType id_cell, tetrahedra) {
+      EG_GET_CELL(id_cell, m_Grid);
+      vec3_t x[4], xc(0,0,0);
+      for (int j = 0; j < 4; ++j) {
+        tgio.tetrahedronlist[4*i + j] = pts[j];
+        m_Grid->GetPoint(pts[j], x[j].data());
+        xc += 0.25*x[j];
+      }
+      double volume = fabs(GeometryTools::tetraVol(x[0], x[1], x[2], x[3], true));   // either node order (neg = true returns the signed volume)
+      double l = m_MaximalEdgeLength;
+      double l_src = m_ELSManager.minEdgeLength(xc);
+      if (l_src > 0) {
+        l = min(l, bound_edge_factor*l_src);
+      }
+      double bound = regular_tet_factor*l*l*l;
+      if (volume > bound) {
+        ++num_violating;
+      }
+      // gradual: at most one level (an eighth of the volume) per round
+      tgio.tetrahedronvolumelist[i] = max(bound, 0.125*volume);
+      ++i;
+    }
+  }
+  return num_violating;
+}
+
+void TetGenOperation::checkTetVolumes(const QString &stage)
+{
+  // TetGen hands back tetrahedra of zero or negative volume where the surface it fills is folded (ConcaveConvex
+  // 2026-10-21: a layer top with 143 degrees between top and base face, 220 degenerate tets; the next refinement
+  // round crashed inside TetGen's Lawson flip). They are reported here with the place instead.
+  QVector<vtkIdType> tetrahedra;
+  getAllCellsOfType(VTK_TETRA, tetrahedra, m_Grid);
+  long n_pos = 0, n_neg = 0, n_zero = 0;
+  vec3_t x_first(0, 0, 0);
+  bool have_first = false;
+  foreach (vtkIdType id_cell, tetrahedra) {
+    EG_GET_CELL(id_cell, m_Grid);
+    vec3_t x[4];
+    for (int j = 0; j < 4; ++j) m_Grid->GetPoint(pts[j], x[j].data());
+    double v = GeometryTools::tetraVol(x[0], x[1], x[2], x[3], true);
+    if      (v > 0) ++n_pos;
+    else if (v < 0) ++n_neg;
+    else            ++n_zero;
+    if (v <= 0 && !have_first) { x_first = 0.25*(x[0] + x[1] + x[2] + x[3]); have_first = true; }
+  }
+  long n_bad = n_zero + std::min(n_pos, n_neg);   // the minority sign is inverted whatever the winding convention
+  if (n_bad > 0) {
+    if (n_neg > n_pos && !have_first) { /* unreachable: a minority exists */ }
+    EG_ERR_RETURN(QString("TetGen %1: %2 tetrahedra of zero volume and %3 inverted ones (%4 of %5 in total; first near (%6, %7, %8)) -- the surface to fill is folded there")
+                  .arg(stage).arg(n_zero).arg(std::min(n_pos, n_neg)).arg(n_bad).arg(tetrahedra.size()).arg(x_first[0]).arg(x_first[1]).arg(x_first[2]));
+  }
+}
+
+int TetGenOperation::tetgenRefine(QString quality, int max_rounds)
+{
+  readSettings();
+  // the rounds split only where the per-tetrahedron volume bounds demand it (-r -a -Y); the radius-edge bound of the
+  // rounds is the caller's (CreateVolumeMesh::m_RefineQuality, default 1.6; empty = none): at 1.2 the quality-driven
+  // insertion in a channel narrower than the tets cascades to the coincidence tolerance (nanometre tets reported as zero
+  // volume, TP1078 fin-root slot 2026-10-26) or without bound (pipe constriction, 41 GB, 2026-10-27); 1.6 passes both
+  QString flags = quality.isEmpty() ? QString("raY") : QString("rq") + quality + "aY";
+  int round = 0;
+  int last_violating = -1;
+  QElapsedTimer timer;
+  while (round < max_rounds) {
+    tetgenio in, out;
+    timer.start();
+    int num_violating = copyToTetGenForRefinement(in);
+    qint64 t_in = timer.restart();
+    cout << "TetGen refinement round " << round + 1 << ": " << in.numberoftetrahedra << " tetrahedra, " << num_violating << " above their volume bound" << endl;
+    if (num_violating == 0 || num_violating == last_violating) {
+      // converged, or the remaining violators are tets TetGen will not split (quality/boundary); stop
+      break;
+    }
+    last_violating = num_violating;
+    ++round;
+    try {
+      char *char_flags = new char [flags.size() + 1];
+      strcpy(char_flags, qPrintable(flags));
+      tetrahedralize(char_flags, &in, &out, NULL, NULL);
+      delete [] char_flags;
+    } catch (int x) {
+      EG_ERR_RETURN(QString("TetGen refinement error %1").arg(x));
+    }
+    qint64 t_tet = timer.restart();
+    bool direct = copyFromTetGenDirect(out);
+    if (!direct) {
+      copyFromTetGen(out);
+    }
+    qint64 t_out = timer.restart();
+    cout << "TetGen refinement round " << round << " timing: input " << t_in << " ms, tetrahedralize " << t_tet << " ms, read-back " << t_out << " ms" << (direct ? " (direct)" : " (classifying)") << endl;
+    checkTetVolumes(QString("refinement round %1").arg(round));
+  }
+  return round;
+}
+
 void TetGenOperation::tetgen(QString flags, vtkUnstructuredGrid *background_grid)
 {
   try {
     tetgenio in, out, background;
+    QElapsedTimer timer;
+    timer.start();
     readSettings();
     copyToTetGen(in);
+    m_NumHolePoints = addHolePoints(in);
     copyToTetGen(background, background_grid);
+    qint64 t_in = timer.restart();
     char *char_flags = new char [flags.size() + 1];
     strcpy(char_flags, qPrintable(flags));
     tetrahedralize(char_flags, &in, &out, NULL, &background);
-    copyFromTetGen(out);
+    qint64 t_tet = timer.restart();
+    bool direct = m_SurfaceClosed && copyFromTetGenDirect(out);
+    if (!direct) {
+      copyFromTetGen(out);
+    }
+    qint64 t_out = timer.restart();
+    cout << "TetGen call timing: input " << t_in << " ms, tetrahedralize " << t_tet << " ms, read-back " << t_out << " ms" << (direct ? " (direct)" : " (classifying)") << endl;
     delete [] char_flags;
   } catch (int x) {
     switch (x) {

@@ -21,6 +21,8 @@
 
 #include "guiedgelengthsourcepipe.h"
 
+#include <vtkAppendPolyData.h>
+
 GuiEdgeLengthSourcePipe::GuiEdgeLengthSourcePipe()
 {
   m_X1 = vec3_t(0,0,0);
@@ -120,3 +122,20 @@ double GuiEdgeLengthSourcePipe::edgeLength(vec3_t x)
 }
 
 
+
+vtkSmartPointer<vtkPolyData> GuiEdgeLengthSourcePipe::displaySurface()
+{
+  // the outer cylinder, and the inner one of an annulus
+  vtkSmartPointer<vtkPolyData> outer = frustum(m_X1, m_X2, m_R2, m_R2);
+  if (!outer || m_R1 <= 0) {
+    return outer;
+  }
+  vtkSmartPointer<vtkPolyData> inner = frustum(m_X1, m_X2, m_R1, m_R1);
+  vtkSmartPointer<vtkAppendPolyData> append = vtkSmartPointer<vtkAppendPolyData>::New();
+  append->AddInputData(outer);
+  append->AddInputData(inner);
+  append->Update();
+  vtkSmartPointer<vtkPolyData> surface = vtkSmartPointer<vtkPolyData>::New();
+  surface->DeepCopy(append->GetOutput());
+  return surface;
+}

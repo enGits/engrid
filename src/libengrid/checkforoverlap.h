@@ -26,6 +26,7 @@
 
 class CheckForOverlap : public SurfaceOperation
 {
+  EG_NOT_UNDOABLE   // a check
 
 protected: // methods
 

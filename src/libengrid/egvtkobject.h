@@ -286,6 +286,10 @@ protected: // methods
    */
   void getSurfaceCells(int bc, QVector<vtkIdType> &cells, vtkUnstructuredGrid *grid);
 
+  /// signed volume (right-hand-rule normals; positive = normals point out of the enclosed region) and openness
+  /// (|sum of area vectors| / total area, 0 for a closed surface) of all surface cells of a grid
+  void surfaceVolumeAndOpenness(vtkUnstructuredGrid *grid, double &volume, double &openness);
+
   /**
    * Create a cell neighbourship list for a subset grid. 
    * This has been implemented using VTK's vtkCellLinks structures.
@@ -316,6 +320,12 @@ protected: // methods
    * @param newId    the new output cell
    */
   void copyCellData(vtkUnstructuredGrid *old_grid, vtkIdType oldId, vtkUnstructuredGrid *new_grid, vtkIdType newId);
+
+  /// the same for a contiguous range of cells (the standard fields, bulk copy)
+  void copyCellData(vtkUnstructuredGrid *old_grid, vtkIdType old_start, vtkUnstructuredGrid *new_grid, vtkIdType new_start, vtkIdType num);
+
+  /// the same for a list of cells (the standard fields, bulk copy)
+  void copyCellData(vtkUnstructuredGrid *old_grid, vtkIdList *old_ids, vtkUnstructuredGrid *new_grid, vtkIdList *new_ids);
   
   /**
    * Copy the attributes from an input to an output node.
@@ -325,6 +335,12 @@ protected: // methods
    * @param newId    the new output node
    */
   void copyNodeData(vtkUnstructuredGrid *old_grid, vtkIdType oldId, vtkUnstructuredGrid *new_grid, vtkIdType newId);
+
+  /// the same for a contiguous range of nodes (the standard fields, bulk copy)
+  void copyNodeData(vtkUnstructuredGrid *old_grid, vtkIdType old_start, vtkUnstructuredGrid *new_grid, vtkIdType new_start, vtkIdType num);
+
+  /// the same for a list of nodes (the standard fields, bulk copy)
+  void copyNodeData(vtkUnstructuredGrid *old_grid, vtkIdList *old_ids, vtkUnstructuredGrid *new_grid, vtkIdList *new_ids);
   
   /**
    * Create the basic fields on a given grid.
@@ -644,7 +660,15 @@ public: // methods
   
 private:
 
-  void addVtkTypeInfo(vtkUnstructuredGrid* a_grid); ///< Add VTK type information to the grid (useful for visualisation with ParaView).
+  void addVtkTypeInfo(vtkUnstructuredGrid* a_grid);
+
+  /**
+   * Cell quality for diagnosis in ParaView, written with every saved grid (Oliver 2026-10-16): cell_volume (volume
+   * of a volume cell, area of a surface cell), cell_edge_max and cell_edge_min (longest and shortest edge),
+   * cell_tri_angle_max and cell_tri_angle_min (degrees; the largest and smallest angle of the two triangles of a
+   * prism, of the triangle itself for a surface triangle, 0 for other cells).
+   */
+  void addCellQualityInfo(vtkUnstructuredGrid* a_grid); ///< Add VTK type information to the grid (useful for visualisation with ParaView).
 
 };
 
@@ -669,7 +693,7 @@ void EgVtkObject::qcontIntersection(const C1& c1, const C2& c2, QVector<typename
   QSet<typename C1::value_type> inters_set;
   qcontIntersection(c1, c2, inters_set);
   inters.resize(inters_set.size());
-  qCopy(inters_set.begin(), inters_set.end(), inters.begin());
+  std::copy(inters_set.begin(), inters_set.end(), inters.begin());
 }
 
 template <class C>
@@ -679,7 +703,7 @@ void EgVtkObject::getSubGrid(vtkUnstructuredGrid *grid, const C &cls, vtkUnstruc
   QVector<vtkIdType> cells;
   QVector<vtkIdType> nodes;
   cells.resize(cls.size());
-  qCopy(cls.begin(), cls.end(), cells.begin());
+  std::copy(cls.begin(), cls.end(), cells.begin());
   getNodesFromCells(cells, nodes, grid);
   allocateGrid(sub_grid, cells.size(), nodes.size());
   vtkIdType id_new_node = 0;
@@ -716,35 +740,50 @@ void EgVtkObject::writeCells(vtkUnstructuredGrid *grid, const C &cls, QString fi
 template <class C>
 void EgVtkObject::getNodesFromCells(const C& cells, QVector<vtkIdType>  &nodes, vtkUnstructuredGrid *grid)
 {
-  QSet<vtkIdType> ex_nodes;
+  // the nodes in the order of their first occurrence, then in the order the former QSet<vtkIdType>
+  // iterated them (the node order of a partition reaches the results: it is the order in which
+  // RemovePoints visits its candidates)
+  std::vector<char> seen(grid->GetNumberOfPoints(), 0);
+  nodes.clear();
+  EgCellArrayView view(grid);
   vtkIdType id_cell;
   foreach(id_cell, cells) {
-    QList<vtkIdType> pts;
-    getPointsOfCell(grid, id_cell, pts);
-    foreach (vtkIdType id_node, pts) {
-      if (id_node >= grid->GetNumberOfPoints()) {
-        EG_BUG;
+    if (egCellType(grid, id_cell) == VTK_POLYHEDRON) {
+      QList<vtkIdType> pts;
+      getPointsOfCell(grid, id_cell, pts);
+      foreach (vtkIdType id_node, pts) {
+        if (id_node >= grid->GetNumberOfPoints()) {
+          EG_BUG;
+        }
+        if (!seen[id_node]) {
+          seen[id_node] = 1;
+          nodes.append(id_node);
+        }
       }
-      ex_nodes.insert(id_node);
+    } else {
+      vtkIdType        num_pts;
+      const vtkIdType *pts;
+      view.get(id_cell, num_pts, pts);
+      for (int i = 0; i < num_pts; ++i) {
+        if (pts[i] >= grid->GetNumberOfPoints()) {
+          EG_BUG;
+        }
+        if (!seen[pts[i]]) {
+          seen[pts[i]] = 1;
+          nodes.append(pts[i]);
+        }
+      }
     }
   }
-  nodes.resize(ex_nodes.size());
-  {
-    int j = 0;
-    vtkIdType i;
-    foreach(i,ex_nodes) {
-      nodes[j] = i;
-      ++j;
-    }
-  }
+  egQSetOrder(nodes);
 }
 
 inline vtkIdType EgVtkObject::copyCell(vtkUnstructuredGrid *src, vtkIdType id_cell, vtkUnstructuredGrid *dst, vtkIdType offset)
 {
-  EG_VTKSP(vtkIdList, stream);
   vtkIdType type_cell = src->GetCellType(id_cell);
   vtkIdType id_new_cell = -1;
   if (type_cell == VTK_POLYHEDRON) {
+    EG_VTKSP(vtkIdList, stream);
     src->GetFaceStream(id_cell, stream);
     int id = 1;
     for (int i = 0; i < stream->GetId(0); ++i) {
@@ -757,11 +796,11 @@ inline vtkIdType EgVtkObject::copyCell(vtkUnstructuredGrid *src, vtkIdType id_ce
     }
     id_new_cell = dst->InsertNextCell(type_cell, stream);
   } else {
-    src->GetCellPoints(id_cell, stream);
-    for (int i = 0; i < stream->GetNumberOfIds(); ++i) {
-      stream->SetId(i, stream->GetId(i) + offset);
+    EG_GET_CELL(id_cell, src);
+    for (int i = 0; i < num_pts; ++i) {
+      pts[i] += offset;
     }
-    id_new_cell = dst->InsertNextCell(type_cell, stream);
+    id_new_cell = dst->InsertNextCell(type_cell, num_pts, pts);
   }
   return id_new_cell;
 }
@@ -769,10 +808,10 @@ inline vtkIdType EgVtkObject::copyCell(vtkUnstructuredGrid *src, vtkIdType id_ce
 template <typename C>
 vtkIdType EgVtkObject::copyCell(vtkUnstructuredGrid *src, vtkIdType id_cell, vtkUnstructuredGrid *dst, const C& src2dst)
 {
-  EG_VTKSP(vtkIdList, stream);
   vtkIdType type_cell = src->GetCellType(id_cell);
   vtkIdType id_new_cell = -1;
   if (type_cell == VTK_POLYHEDRON) {
+    EG_VTKSP(vtkIdList, stream);
     src->GetFaceStream(id_cell, stream);
     int id = 1;
     for (int i = 0; i < stream->GetId(0); ++i) {
@@ -797,11 +836,10 @@ vtkIdType EgVtkObject::copyCell(vtkUnstructuredGrid *src, vtkIdType id_cell, vtk
     // }
     // id_new_cell = dst->InsertNextCell(type_cell, stream);
     EG_GET_CELL(id_cell, src);
-    stream->SetNumberOfIds(num_pts);
     for (int i = 0; i < num_pts; ++i) {
-      stream->SetId(i, src2dst[pts[i]]);
+      pts[i] = src2dst[pts[i]];
     }
-    id_new_cell = dst->InsertNextCell(type_cell, stream);
+    id_new_cell = dst->InsertNextCell(type_cell, num_pts, pts);
   }
   return id_new_cell;
 }
@@ -1021,9 +1059,9 @@ inline bool EgVtkObject::getXmlSetting<QString>(QString key, QString xml_section
 {
   QString buffer = getXmlSection(xml_section);
   bool found = false;
-  QStringList items = buffer.split(";", QString::SkipEmptyParts);
+  QStringList items = buffer.split(";", Qt::SkipEmptyParts);
   foreach (QString item, items) {
-    QStringList words = item.split("=", QString::SkipEmptyParts);
+    QStringList words = item.split("=", Qt::SkipEmptyParts);
     if (words.size() == 2) {
       if (words[0] == key) {
         found = true;

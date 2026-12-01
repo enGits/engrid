@@ -1,0 +1,132 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ui version="4.0">
+ <class>GuiRepairSurface</class>
+ <widget class="QDialog" name="GuiRepairSurface">
+  <property name="geometry">
+   <rect>
+    <x>0</x>
+    <y>0</y>
+    <width>560</width>
+    <height>320</height>
+   </rect>
+  </property>
+  <property name="windowTitle">
+   <string>Repair surface</string>
+  </property>
+  <layout class="QVBoxLayout" name="verticalLayout">
+   <item>
+    <widget class="QLabel" name="m_LabelText">
+     <property name="wordWrap">
+      <bool>true</bool>
+     </property>
+     <property name="text">
+      <string>Touching and overlapping shapes become one watertight shell: the shells are classified by level sets, every overlap group is united exactly, the faces buried in another shell are removed and the rims stitched into one shared polyline, every patch is split at its feature edges (NAME-p1, NAME-p2, ...). Shells with buried faces are remeshed first with the surface mesh parameters of the case (Mesh -&gt; Edit mesh parameters; a case without them gets no maximal edge length, a minimal edge length of a thousandth of the bounding box diagonal, growth 1.5 and 5 nodes per quarter circle). The result replaces the surface and becomes the geometry. The repair runs in the background; the status line says busy until it is done.</string>
+     </property>
+    </widget>
+   </item>
+   <item>
+    <layout class="QFormLayout" name="formLayout">
+     <item row="0" column="0">
+      <widget class="QCheckBox" name="m_CheckBoxFillHoles">
+       <property name="text">
+        <string>close every hole of at most this many edges first (ear clipping in the rim's mean plane)</string>
+       </property>
+       <property name="toolTip">
+        <string>an open shell gets no level set and is left as it is, with its touching and overlapping neighbours unresolved</string>
+       </property>
+      </widget>
+     </item>
+     <item row="0" column="1">
+      <widget class="QSpinBox" name="m_SpinBoxHoleEdges">
+       <property name="minimum">
+        <number>3</number>
+       </property>
+       <property name="maximum">
+        <number>100000</number>
+       </property>
+      </widget>
+     </item>
+     <item row="1" column="0">
+      <widget class="QLabel" name="label_voxel">
+       <property name="text">
+        <string>voxel size of the level sets (0 = bounding box diagonal / 3000)</string>
+       </property>
+      </widget>
+     </item>
+     <item row="1" column="1">
+      <widget class="QLineEdit" name="m_LineEditVoxel"/>
+     </item>
+     <item row="2" column="0">
+      <widget class="QLabel" name="label_iterations">
+       <property name="text">
+        <string>surface mesher iterations per remeshed shell</string>
+       </property>
+      </widget>
+     </item>
+     <item row="2" column="1">
+      <widget class="QSpinBox" name="m_SpinBoxIterations">
+       <property name="minimum">
+        <number>1</number>
+       </property>
+       <property name="maximum">
+        <number>200</number>
+       </property>
+      </widget>
+     </item>
+     <item row="3" column="0" colspan="2">
+      <widget class="QCheckBox" name="m_CheckBoxRemesh">
+       <property name="text">
+        <string>remesh every shell with buried faces before the assembly</string>
+       </property>
+      </widget>
+     </item>
+    </layout>
+   </item>
+   <item>
+    <widget class="QDialogButtonBox" name="buttonBox">
+     <property name="orientation">
+      <enum>Qt::Horizontal</enum>
+     </property>
+     <property name="standardButtons">
+      <set>QDialogButtonBox::Cancel|QDialogButtonBox::Ok</set>
+     </property>
+    </widget>
+   </item>
+  </layout>
+ </widget>
+ <resources/>
+ <connections>
+  <connection>
+   <sender>buttonBox</sender>
+   <signal>accepted()</signal>
+   <receiver>GuiRepairSurface</receiver>
+   <slot>accept()</slot>
+   <hints>
+    <hint type="sourcelabel">
+     <x>248</x>
+     <y>254</y>
+    </hint>
+    <hint type="destinationlabel">
+     <x>157</x>
+     <y>274</y>
+    </hint>
+   </hints>
+  </connection>
+  <connection>
+   <sender>buttonBox</sender>
+   <signal>rejected()</signal>
+   <receiver>GuiRepairSurface</receiver>
+   <slot>reject()</slot>
+   <hints>
+    <hint type="sourcelabel">
+     <x>316</x>
+     <y>260</y>
+    </hint>
+    <hint type="destinationlabel">
+     <x>286</x>
+     <y>274</y>
+    </hint>
+   </hints>
+  </connection>
+ </connections>
+</ui>

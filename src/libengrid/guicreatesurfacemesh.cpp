@@ -19,6 +19,11 @@
 // +                                                                      +
 // ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 #include "guicreatesurfacemesh.h"
+#include "layerrules.h"
+
+#include "volumemesher.h"
+
+#include <QCheckBox>
 
 #include "swaptriangles.h"
 #include "surfacemesher.h"
@@ -51,8 +56,6 @@
 GuiCreateSurfaceMesh::GuiCreateSurfaceMesh()
 {
   EG_TYPENAME;
-  
-  setQuickSave(true);
 
   populateBoundaryCodes(m_Ui.listWidget);
   populateBoundaryCodes(m_Ui.m_ListWidgetPrismaticLayers);
@@ -61,11 +64,20 @@ GuiCreateSurfaceMesh::GuiCreateSurfaceMesh()
   //Load settings
   readSettings();
 
-  connect(m_Ui.m_CheckBoxBoundaryLayerPolyhedral, SIGNAL(toggled(bool)), this, SLOT(updateTriangulateFarfieldState(bool)));
-  updateTriangulateFarfieldState(m_Ui.m_CheckBoxBoundaryLayerPolyhedral->isChecked());
-  
+  // the window size of the last call: the dialog is made anew every time it is opened
+  {
+    QSettings *qset = GuiMainWindow::settings();
+    if (qset->contains("GuiCreateSurfaceMesh/size")) {
+      QSize last_size = qset->value("GuiCreateSurfaceMesh/size").toSize();
+      if (last_size.isValid()) {
+        resize(last_size);
+      }
+    }
+  }
+
+
   Nbc = m_Ui.listWidget-> count ();
-  
+
   current_filename= GuiMainWindow::pointer()->getFilename();
 
   {
@@ -78,9 +90,6 @@ GuiCreateSurfaceMesh::GuiCreateSurfaceMesh()
 
     if (m_NumRows == 0) {
       m_NumCols = Nbc + 3;
-    }
-    if(m_NumCols != Nbc + 3) {
-      //m_NumCols = Nbc + 3;
     }
 
     int row, column;
@@ -100,10 +109,17 @@ GuiCreateSurfaceMesh::GuiCreateSurfaceMesh()
     }
   }
   setTextFromTable();
-  m_Ui.m_TextEditPrismaticLayers->setText(GuiMainWindow::pointer()->getXmlSection("engrid/blayer/rules").trimmed());
-  
-  connect(m_Ui.pushButton_SelectAll_BC, SIGNAL(clicked()), this, SLOT(SelectAll_BC()));
-  connect(m_Ui.pushButton_ClearAll_BC, SIGNAL(clicked()), this, SLOT(ClearAll_BC()));
+
+  connect(m_Ui.pushButton_SelectAll_BC,   SIGNAL(clicked()), this, SLOT(SelectAll_BC()));
+  connect(m_Ui.pushButton_ClearAll_BC,    SIGNAL(clicked()), this, SLOT(ClearAll_BC()));
+  connect(m_Ui.pushButton_SelectAll_BC_2, SIGNAL(clicked()), this, SLOT(SelectAll_BLayer()));
+  connect(m_Ui.pushButton_ClearAll_BC_2,  SIGNAL(clicked()), this, SLOT(ClearAll_BLayer()));
+  foreach (QCheckBox *box, QList<QCheckBox*>() << m_Ui.checkBoxBand << m_Ui.checkBoxShellPatch << m_Ui.checkBoxDualSpacing) {
+    connect(box, SIGNAL(toggled(bool)), this, SLOT(updateLayerFieldStates()));
+  }
+  connect(m_Ui.groupBoxExpert, SIGNAL(toggled(bool)), this, SLOT(updateLayerFieldStates()));
+  connect(m_Ui.pushButtonExpertDefaults, SIGNAL(clicked()), this, SLOT(expertDefaults()));
+  updateLayerFieldStates();
 
   m_ELSManager.setListWidget(m_Ui.listWidgetSources);
   m_ELSManager.read();
@@ -113,193 +129,352 @@ GuiCreateSurfaceMesh::GuiCreateSurfaceMesh()
   connect(m_Ui.pushButtonAddCone,      SIGNAL(clicked()), this, SLOT(addCone()));
   connect(m_Ui.pushButtonAddBox,       SIGNAL(clicked()), this, SLOT(addBox()));
   connect(m_Ui.pushButtonAddPipe,      SIGNAL(clicked()), this, SLOT(addPipe()));
+  connect(m_Ui.pushButtonAddGeometry,  SIGNAL(clicked()), this, SLOT(addGeometry()));
   connect(m_Ui.pushButtonEditSource,   SIGNAL(clicked()), this, SLOT(edit()));
   connect(m_Ui.pushButtonDeleteSource, SIGNAL(clicked()), this, SLOT(remove()));
 
-  connect(m_Ui.m_PushButtonCalc1, SIGNAL(clicked()), this, SLOT(calc1()));
-  connect(m_Ui.m_PushButtonCalc2, SIGNAL(clicked()), this, SLOT(calc2()));
-  connect(m_Ui.m_PushButtonCalc3, SIGNAL(clicked()), this, SLOT(calc3()));
-
-  connect(m_Ui.m_PassBandSlider, SIGNAL(valueChanged(int)), this, SLOT(displayPb(int)));
-
 }
 
 
-void GuiCreateSurfaceMesh::displayPb(int v)
-{
-  double dv = 1e-3*v;
-  QString num;
-  num.setNum(2*pow(10.0, -3*dv));
-  m_Ui.m_LabelPassBand->setText(num);
-}
-
-void GuiCreateSurfaceMesh::updateTriangulateFarfieldState(bool on)
-{
-  m_Ui.m_CheckBoxTriangulateFarfield->setEnabled(on);
-  if (!on) {
-    m_Ui.m_CheckBoxTriangulateFarfield->setChecked(false);
-  }
-}
 
 ///////////////////////////////////////////
 
+void GuiCreateSurfaceMesh::done(int result)
+{
+  GuiMainWindow::settings()->setValue("GuiCreateSurfaceMesh/size", size());
+  QDialog::done(result);
+}
+
 int GuiCreateSurfaceMesh::readSettings()
 {
+  // the feature angle is a setting of the case, not of the settings section: shown whether that section exists yet
+  // or not (after an import it does not, and the field kept its designer default of 20 while the case held 45 --
+  // OK then wrote the 20 into the case, Oliver 2026-10-22); featureAngle() migrates the machine's old value when
+  // the case has none
+  m_Ui.lineEditFeatureAngle->setText(QString::number(GuiMainWindow::pointer()->featureAngle()));
+  // Surface settings
   QString buffer = GuiMainWindow::pointer()->getXmlSection("engrid/surface/settings");
-  if(!buffer.isEmpty()) {
+  if (!buffer.isEmpty()) {
     QTextStream in(&buffer, QIODevice::ReadOnly);
-    QString str;
-    in >> str;
-    m_Ui.lineEditMaximalEdgeLength->setText(str);
-    in >> str;
-    m_Ui.lineEditMinimalEdgeLength->setText(str);
-    in >> str;
-    m_Ui.lineEditGrowthFactor->setText(str);
+    QString first_token;
+    in >> first_token;
+    bool new_format = (first_token == "v2");
+
+    QString max_edge, min_edge, growth;
     double nodes_per_quarter_circle;
-    in >> nodes_per_quarter_circle;
+    double feat2d, feat3d;
+
+    if (new_format) {
+      in >> max_edge >> min_edge >> growth >> nodes_per_quarter_circle;
+    } else {
+      // old format: first_token is max_edge
+      max_edge = first_token;
+      in >> min_edge >> growth >> nodes_per_quarter_circle;
+    }
+    m_Ui.lineEditMaximalEdgeLength->setText(max_edge);
+    m_Ui.lineEditMinimalEdgeLength->setText(min_edge);
+    m_Ui.lineEditGrowthFactor->setText(growth);
     m_Ui.doubleSpinBoxCurvature->setValue(nodes_per_quarter_circle);
+
     int num_bcs;
     in >> num_bcs;
-    if (num_bcs == m_Ui.listWidget->count()) {
-      int check_state;
+    if (new_format) {
+      // New format: each line is "bc_code state"
+      QMap<int, int> bc_state_map;
+      for (int i = 0; i < num_bcs; ++i) {
+        int code, state;
+        in >> code >> state;
+        bc_state_map[code] = state;
+      }
       for (int i = 0; i < m_Ui.listWidget->count(); ++i) {
-        in >> check_state;
-        if (check_state == 1) {
-          m_Ui.listWidget->item(i)->setCheckState(Qt::Checked);
-        } else {
-          m_Ui.listWidget->item(i)->setCheckState(Qt::Unchecked);
+        int bc = m_Ui.listWidget->item(i)->text().split(" ")[0].toInt();
+        if (bc_state_map.contains(bc)) {
+          m_Ui.listWidget->item(i)->setCheckState(bc_state_map[bc] ? Qt::Checked : Qt::Unchecked);
+        }
+      }
+    } else {
+      // Old format: states in order, only restore if count matches
+      if (num_bcs == m_Ui.listWidget->count()) {
+        for (int i = 0; i < m_Ui.listWidget->count(); ++i) {
+          int check_state;
+          in >> check_state;
+          m_Ui.listWidget->item(i)->setCheckState(check_state ? Qt::Checked : Qt::Unchecked);
         }
       }
     }
-    double v;
-    in >> v;
-    m_Ui.doubleSpinBox2DFeature->setValue(v);
-    in >> v;
-    m_Ui.m_DoubleSpinBox3DFeature->setValue(v);
+    in >> feat2d;
+    in >> feat3d;
+    m_Ui.doubleSpinBox2DFeature->setValue(feat2d);
+    m_Ui.m_DoubleSpinBox3DFeature->setValue(feat3d);
+    // optional trailing fields; a case written before they existed keeps the defaults of the dialog
+    {
+      QString token;
+      bool ok;
+      in >> token;
+      double tol = token.toDouble(&ok);
+      if (ok) m_Ui.m_DoubleSpinBoxSwapSurfaceTolerance->setValue(tol);
+      in >> token;
+      double hyst = token.toDouble(&ok);
+      if (ok) m_Ui.m_DoubleSpinBoxSwapSurfaceHysteresis->setValue(hyst);
+    }
   }
 
   m_ELSManager.read();
 
+  // Boundary layer settings
   buffer = GuiMainWindow::pointer()->getXmlSection("engrid/blayer/settings");
-  if(!buffer.isEmpty()) {
+  if (!buffer.isEmpty()) {
     QTextStream in(&buffer, QIODevice::ReadOnly);
+    QString first_token;
+    in >> first_token;
+    bool new_format = (first_token == "v2");
+
     int num_bcs;
-    in >> num_bcs;
-    if (num_bcs == m_Ui.m_ListWidgetPrismaticLayers->count()) {
-      int check_state;
+    if (new_format) {
+      in >> num_bcs;
+    } else {
+      num_bcs = first_token.toInt();
+    }
+
+    if (new_format) {
+      // New format: each line is "bc_code state"
+      QMap<int, int> bc_state_map;
+      for (int i = 0; i < num_bcs; ++i) {
+        int code, state;
+        in >> code >> state;
+        bc_state_map[code] = state;
+      }
       for (int i = 0; i < m_Ui.m_ListWidgetPrismaticLayers->count(); ++i) {
-        in >> check_state;
-        if (check_state == 1) {
-          m_Ui.m_ListWidgetPrismaticLayers->item(i)->setCheckState(Qt::Checked);
-        } else {
-          m_Ui.m_ListWidgetPrismaticLayers->item(i)->setCheckState(Qt::Unchecked);
+        int bc = m_Ui.m_ListWidgetPrismaticLayers->item(i)->text().split(" ")[0].toInt();
+        if (bc_state_map.contains(bc)) {
+          m_Ui.m_ListWidgetPrismaticLayers->item(i)->setCheckState(bc_state_map[bc] ? Qt::Checked : Qt::Unchecked);
+        }
+      }
+    } else {
+      // Old format: states in order
+      if (num_bcs == m_Ui.m_ListWidgetPrismaticLayers->count()) {
+        for (int i = 0; i < m_Ui.m_ListWidgetPrismaticLayers->count(); ++i) {
+          int check_state;
+          in >> check_state;
+          m_Ui.m_ListWidgetPrismaticLayers->item(i)->setCheckState(check_state ? Qt::Checked : Qt::Unchecked);
         }
       }
     }
-    double dv;
-    int iv;
-    QString num;
-    in >> dv; m_Ui.m_DoubleSpinBoxBoundaryLayerFeatureAngle->setValue(dv);
-    in >> dv; m_Ui.m_DoubleSpinBoxBoundaryLayerStretchingRatio->setValue(dv);
-    in >> dv; m_Ui.m_DoubleSpinBoxBoundaryLayerFarfieldRatio->setValue(dv);
-    in >> iv; m_Ui.m_SpinBoxNormalRelaxationIterations->setValue(iv);
-    in >> iv; m_Ui.m_SpinBoxHeightRelaxationIterations->setValue(iv);
 
-    in >> dv; m_Ui.m_PassBandSlider->setValue(int(1000*dv));
-    num.setNum(2*pow(10.0, -3*dv));
-    m_Ui.m_LabelPassBand->setText(num);
-
-    in >> dv; m_Ui.m_DoubleSpinBoxBoundaryLayerLowerFaceLimit->setValue(dv);
-    in >> dv; m_Ui.m_DoubleSpinBoxBoundaryLayerUpperFaceLimit->setValue(dv);
-    in >> dv; m_Ui.m_DoubleSpinBoxBoundaryLayerFaceAngle->setValue(dv);
-    in >> dv; m_Ui.m_DoubleSpinBoxBoundaryLayerGapHeight->setValue(dv);
-    in >> dv; m_Ui.m_DoubleSpinBoxBoundaryLayerRadarAngle->setValue(dv);
-    in >> iv; m_Ui.m_CheckBoxBoundaryLayerNormalVectorGrouping->setChecked(iv);
-    in >> dv; m_Ui.m_DoubleSpinBoxBoundaryLayerGroupingAngle->setValue(dv);
-    in >> iv; m_Ui.m_SpinBoxBufferLayers->setValue(iv); 
-    if (!in.atEnd()) {
-      in >> iv;
-      m_Ui.m_CheckBoxBoundaryLayerPolyhedral->setChecked(iv);
-    } else {
-      m_Ui.m_CheckBoxBoundaryLayerPolyhedral->setChecked(false);
-    }
-    if (!in.atEnd()) {
-      in >> iv;
-      m_Ui.m_CheckBoxTriangulateFarfield->setChecked(iv);
-    } else {
-      m_Ui.m_CheckBoxTriangulateFarfield->setChecked(false);
-    }
+    // the numbers of the classical marching layer which follow are kept in the section as they are (writeSettings)
   }
+
+  // the shell layer and its division (engrid/shelllayer/settings; the dialogs' last stored values if the case has none)
+  {
+    ShellLayer::Parameters       p;
+    DivideShellLayer::Parameters division;
+    bool                         stop_after_layer = false;
+    VolumeMesher::readShellSettings(p, division, &stop_after_layer);
+    m_Ui.checkBoxStopAfterLayer->setChecked(stop_after_layer);
+    m_Ui.lineEditVoxel->setText(QString::number(p.shell.voxel));
+    m_Ui.checkBoxBand->setChecked(p.shell.bandLo > 0 || p.shell.bandHi > 0);
+    m_Ui.lineEditBandLo->setText(QString::number(p.shell.bandLo > 0 ? p.shell.bandLo : 0.8));
+    m_Ui.lineEditBandHi->setText(QString::number(p.shell.bandHi > 0 ? p.shell.bandHi : 1.2));
+    m_Ui.spinBoxSmooth->setValue(p.shell.smooth);
+    m_Ui.lineEditAdaptivity->setText(QString::number(p.shell.adaptivity));
+    m_Ui.lineEditMaxSlope->setText(QString::number(p.shell.maxSlope));
+    m_Ui.spinBoxMeshSmooth->setValue(p.shell.meshSmooth);
+    m_Ui.lineEditMeshRelax->setText(QString::number(p.shell.meshRelax));
+    m_Ui.checkBoxExactDistance->setChecked(p.shell.exactSnap);
+    m_Ui.checkBoxShellPatch->setChecked(!p.shellName.isEmpty());
+    m_Ui.lineEditShellName->setText(p.shellName.isEmpty() ? "layer_shell" : p.shellName);
+    m_Ui.spinBoxTopSmooth->setValue(p.topSmooth);
+    m_Ui.spinBoxTopRings->setValue(p.topRings);
+    expertToFields(p);
+    m_Ui.groupBoxExpert->setChecked(expertDiffers(p));   // shown open when a value is off its measured default
+    m_Ui.lineEditY0->setText(QString::number(division.y0));
+    m_Ui.lineEditS->setText(QString::number(division.s));
+    m_Ui.spinBoxN->setValue(division.N);
+    m_Ui.checkBoxDualSpacing->setChecked(division.dualSpacing);
+    m_Ui.lineEditLastLayer->setText(QString::number(division.lastLayer));
+    m_Ui.lineEditMaxHeight->setText(QString::number(division.maxHeight));
+  }
+  m_Ui.textEditLayerRules->setText(GuiMainWindow::pointer()->getXmlSection("engrid/shelllayer/rules"));
+  updateLayerFieldStates();
 
   return(0);
 }
 
 int GuiCreateSurfaceMesh::writeSettings()
 {
+  // Surface settings — new format v2 with BC codes
   QString buffer = "";
   {
     QTextStream out(&buffer, QIODevice::WriteOnly);
-    out << "\n";
+    out << "v2\n";
     out << m_Ui.lineEditMaximalEdgeLength->text() << "\n";
     out << m_Ui.lineEditMinimalEdgeLength->text() << "\n";
     out << m_Ui.lineEditGrowthFactor->text() << "\n";
     out << m_Ui.doubleSpinBoxCurvature->value() << "\n";
     out << m_Ui.listWidget->count() << "\n";
     for (int i = 0; i < m_Ui.listWidget->count(); ++i) {
-      if (m_Ui.listWidget->item(i)->checkState() == Qt::Checked) {
-        out << "1 \n";
-      } else {
-        out << "0 \n";
-      }
+      int bc = m_Ui.listWidget->item(i)->text().split(" ")[0].toInt();
+      int state = (m_Ui.listWidget->item(i)->checkState() == Qt::Checked) ? 1 : 0;
+      out << bc << " " << state << "\n";
     }
     out << m_Ui.doubleSpinBox2DFeature->value() << "\n";
     out << m_Ui.m_DoubleSpinBox3DFeature->value() << "\n";
+    out << m_Ui.m_DoubleSpinBoxSwapSurfaceTolerance->value() << "\n";
+    out << m_Ui.m_DoubleSpinBoxSwapSurfaceHysteresis->value() << "\n";
   }
   GuiMainWindow::pointer()->setXmlSection("engrid/surface/settings", buffer);
+  GuiMainWindow::pointer()->setFeatureAngle(m_Ui.lineEditFeatureAngle->text().toDouble());
 
-  buffer = "";
+  // Boundary layer settings — new format v2
+  //
+  // engrid/blayer/settings: the wall patches of the layer, followed by the numbers of the classical marching
+  // layer. Those are no longer edited here (the batch driver's --layer classical still reads them): an existing
+  // section keeps them, a new one gets the former dialog defaults.
+  //
   {
-    QTextStream out(&buffer, QIODevice::WriteOnly);
-    out << "\n";
-    out << m_Ui.m_ListWidgetPrismaticLayers->count() << "\n";
-    for (int i = 0; i < m_Ui.m_ListWidgetPrismaticLayers->count(); ++i) {
-      if (m_Ui.m_ListWidgetPrismaticLayers->item(i)->checkState() == Qt::Checked) {
-        out << "1 \n";
+    QString old = GuiMainWindow::pointer()->getXmlSection("engrid/blayer/settings").replace("\n", " ").simplified();
+    QString rest;
+    if (!old.isEmpty()) {
+      QStringList tokens = old.split(" ");
+      int skip = 0;
+      if (tokens[0] == "v2") {
+        int num_bcs = tokens.size() > 1 ? tokens[1].toInt() : 0;
+        skip = 2 + 2*num_bcs;
       } else {
-        out << "0 \n";
+        skip = 1 + tokens[0].toInt();
+      }
+      if (skip < tokens.size()) {
+        rest = QStringList(tokens.mid(skip)).join("\n");
       }
     }
-    out << m_Ui.m_DoubleSpinBoxBoundaryLayerFeatureAngle->value() << "\n";
-    out << m_Ui.m_DoubleSpinBoxBoundaryLayerStretchingRatio->value() << "\n";
-    out << m_Ui.m_DoubleSpinBoxBoundaryLayerFarfieldRatio->value() << "\n";
-    out << m_Ui.m_SpinBoxNormalRelaxationIterations->value() << "\n";
-    out << m_Ui.m_SpinBoxHeightRelaxationIterations->value() << "\n";
-    out << 1e-3*m_Ui.m_PassBandSlider->value() << "\n";
-    out << m_Ui.m_DoubleSpinBoxBoundaryLayerLowerFaceLimit->value() << "\n";
-    out << m_Ui.m_DoubleSpinBoxBoundaryLayerUpperFaceLimit->value() << "\n";
-    out << m_Ui.m_DoubleSpinBoxBoundaryLayerFaceAngle->value() << "\n";
-    out << m_Ui.m_DoubleSpinBoxBoundaryLayerGapHeight->value() << "\n";
-    out << m_Ui.m_DoubleSpinBoxBoundaryLayerRadarAngle->value() << "\n";
-    if (m_Ui.m_CheckBoxBoundaryLayerNormalVectorGrouping->checkState() == Qt::Checked) out << "1\n";
-    else                                                                               out << "0\n";
-    out << m_Ui.m_DoubleSpinBoxBoundaryLayerGroupingAngle->value() << "\n";
-    out << m_Ui.m_SpinBoxBufferLayers->value() << "\n";
-    if (m_Ui.m_CheckBoxBoundaryLayerPolyhedral->checkState() == Qt::Checked) out << "1\n";
-    else                                                                    out << "0\n";
-    if (m_Ui.m_CheckBoxTriangulateFarfield->checkState() == Qt::Checked) out << "1\n";
-    else                                                                out << "0\n";
+    if (rest.isEmpty()) {
+      rest = "20\n1.2\n0.001\n10\n10\n10\n0\n0.5\n2\n45\n0.3\n45\n1\n5\n3\n0\n0\n0\n60\n0.5\n2\n50\n20\n0.5";
+    }
+    buffer = "";
+    QTextStream out(&buffer, QIODevice::WriteOnly);
+    out << "v2\n";
+    out << m_Ui.m_ListWidgetPrismaticLayers->count() << "\n";
+    for (int i = 0; i < m_Ui.m_ListWidgetPrismaticLayers->count(); ++i) {
+      int bc = m_Ui.m_ListWidgetPrismaticLayers->item(i)->text().split(" ")[0].toInt();
+      int state = (m_Ui.m_ListWidgetPrismaticLayers->item(i)->checkState() == Qt::Checked) ? 1 : 0;
+      out << bc << " " << state << "\n";
+    }
+    out << rest << "\n";
   }
   GuiMainWindow::pointer()->setXmlSection("engrid/blayer/settings", buffer);
+
+  // the shell layer, its division and the stop flag, into the case
+  {
+    ShellLayer::Parameters p;
+    // the thickness is the recipe's: the mesher writes the height field and sets offset 1 x layer_height
+    p.shell.offset     = 1.0;
+    p.shell.variable   = true;
+    p.heightArray      = "layer_height";
+    p.shell.voxel      = m_Ui.lineEditVoxel->text().toDouble();
+    if (m_Ui.checkBoxBand->isChecked()) {
+      p.shell.bandLo = m_Ui.lineEditBandLo->text().toDouble();
+      p.shell.bandHi = m_Ui.lineEditBandHi->text().toDouble();
+    }
+    p.shell.smooth     = m_Ui.spinBoxSmooth->value();
+    p.shell.adaptivity = m_Ui.lineEditAdaptivity->text().toDouble();
+    p.shell.maxSlope   = m_Ui.lineEditMaxSlope->text().toDouble();
+    p.shell.meshSmooth = m_Ui.spinBoxMeshSmooth->value();
+    p.shell.meshRelax  = m_Ui.lineEditMeshRelax->text().toDouble();
+    p.shell.exactSnap  = m_Ui.checkBoxExactDistance->isChecked();
+    p.topSmooth        = m_Ui.spinBoxTopSmooth->value();
+    p.topRings         = m_Ui.spinBoxTopRings->value();
+    fieldsToExpert(p);
+    p.shellName        = m_Ui.checkBoxShellPatch->isChecked() ? m_Ui.lineEditShellName->text().trimmed() : QString("");
+    DivideShellLayer::Parameters division;
+    division.y0         = m_Ui.lineEditY0->text().toDouble();
+    division.s          = m_Ui.lineEditS->text().toDouble();
+    division.N          = m_Ui.spinBoxN->value();
+    division.dualSpacing = m_Ui.checkBoxDualSpacing->isChecked();
+    division.lastLayer  = m_Ui.lineEditLastLayer->text().toDouble();
+    division.maxHeight  = m_Ui.lineEditMaxHeight->text().toDouble();
+    VolumeMesher::writeShellSettings(p, division, m_Ui.checkBoxStopAfterLayer->isChecked());
+  }
+  // the layer rules: the spacing per patch (LayerRules, evaluated by the mesher on the wall nodes); stored as typed,
+  // then checked so that a typo is reported here and not by the mesher
+  GuiMainWindow::pointer()->setXmlSection("engrid/shelllayer/rules", m_Ui.textEditLayerRules->toPlainText());
+  {
+    QList<LayerRules::Rule> rules;
+    QString error;
+    if (!LayerRules::parse(m_Ui.textEditLayerRules->toPlainText(), LayerRules::boundaryNames(), rules, error)) {
+      EG_ERR_RETURN("layer rules: " + error);
+    }
+  }
 
   m_ELSManager.write();
 
   GuiMainWindow::pointer()->setXmlSection("engrid/surface/rules", m_Ui.textEdit->toPlainText());
-  GuiMainWindow::pointer()->setXmlSection("engrid/blayer/rules", m_Ui.m_TextEditPrismaticLayers->toPlainText());
 
   return(0);
 }
 
 ///////////////////////////////////////////
+
+void GuiCreateSurfaceMesh::expertDefaults()
+{
+  expertToFields(ShellLayer::Parameters());
+}
+
+void GuiCreateSurfaceMesh::expertToFields(const ShellLayer::Parameters &p)
+{
+  m_Ui.spinBoxTopPasses->setValue(p.topPasses);
+  m_Ui.lineEditTopPyramid->setText(QString::number(p.topPyramidMin));
+  m_Ui.lineEditTopMinAngle->setText(QString::number(p.topMinAngle));
+  m_Ui.lineEditTopKnifeAngle->setText(QString::number(p.topKnifeAngle));
+  m_Ui.spinBoxVectorRelax->setValue(p.vectorRelax);
+  m_Ui.lineEditVectorMargin->setText(QString::number(p.vectorMargin));
+  m_Ui.lineEditVectorKnifeAngle->setText(QString::number(p.vectorKnifeAngle));
+  m_Ui.lineEditSplitMargin->setText(QString::number(p.splitMargin));
+  m_Ui.lineEditRayLimit->setText(QString::number(p.rayLimit));
+  m_Ui.lineEditGapFraction->setText(QString::number(p.gapFraction));
+  m_Ui.lineEditGapAngle->setText(QString::number(p.gapMeetingAngle));
+  m_Ui.lineEditAreaRatio->setText(QString::number(p.maxAreaRatio));
+  m_Ui.lineEditAngle->setText(QString::number(p.maxAngle));
+  m_Ui.lineEditHeightRatio->setText(QString::number(p.minHeightRatio));
+  m_Ui.checkBoxKeep->setChecked(p.keepFailed);
+}
+
+void GuiCreateSurfaceMesh::fieldsToExpert(ShellLayer::Parameters &p) const
+{
+  p.topPasses        = m_Ui.spinBoxTopPasses->value();
+  p.topPyramidMin    = m_Ui.lineEditTopPyramid->text().toDouble();
+  p.topMinAngle      = m_Ui.lineEditTopMinAngle->text().toDouble();
+  p.topKnifeAngle    = m_Ui.lineEditTopKnifeAngle->text().toDouble();
+  p.vectorRelax      = m_Ui.spinBoxVectorRelax->value();
+  p.vectorMargin     = m_Ui.lineEditVectorMargin->text().toDouble();
+  p.vectorKnifeAngle = m_Ui.lineEditVectorKnifeAngle->text().toDouble();
+  p.splitMargin      = m_Ui.lineEditSplitMargin->text().toDouble();
+  p.rayLimit         = m_Ui.lineEditRayLimit->text().toDouble();
+  p.gapFraction      = m_Ui.lineEditGapFraction->text().toDouble();
+  p.gapMeetingAngle  = m_Ui.lineEditGapAngle->text().toDouble();
+  p.maxAreaRatio     = m_Ui.lineEditAreaRatio->text().toDouble();
+  p.maxAngle         = m_Ui.lineEditAngle->text().toDouble();
+  p.minHeightRatio   = m_Ui.lineEditHeightRatio->text().toDouble();
+  p.keepFailed       = m_Ui.checkBoxKeep->isChecked();
+}
+
+bool GuiCreateSurfaceMesh::expertDiffers(const ShellLayer::Parameters &p)
+{
+  ShellLayer::Parameters d;
+  return p.topPasses != d.topPasses || p.topPyramidMin != d.topPyramidMin || p.topMinAngle != d.topMinAngle
+      || p.topKnifeAngle != d.topKnifeAngle || p.vectorRelax != d.vectorRelax || p.vectorMargin != d.vectorMargin
+      || p.vectorKnifeAngle != d.vectorKnifeAngle || p.splitMargin != d.splitMargin || p.rayLimit != d.rayLimit
+      || p.gapFraction != d.gapFraction || p.gapMeetingAngle != d.gapMeetingAngle || p.maxAreaRatio != d.maxAreaRatio
+      || p.maxAngle != d.maxAngle || p.minHeightRatio != d.minHeightRatio || p.keepFailed != d.keepFailed;
+}
+
+void GuiCreateSurfaceMesh::updateLayerFieldStates()
+{
+  m_Ui.labelFor_lineEditY0->setText(m_Ui.checkBoxDualSpacing->isChecked() ? "y0 (wall cell of the dual)" : "y0 (first layer)");
+  m_Ui.lineEditBandLo->setEnabled(m_Ui.checkBoxBand->isChecked());
+  m_Ui.lineEditBandHi->setEnabled(m_Ui.checkBoxBand->isChecked());
+  m_Ui.lineEditShellName->setEnabled(m_Ui.checkBoxShellPatch->isChecked());
+  m_Ui.widgetExpert->setVisible(m_Ui.groupBoxExpert->isChecked());   // the expert settings of the layer are shown only when their box is ticked
+}
 
 void GuiCreateSurfaceMesh::SelectAll_BC()
 {
@@ -315,11 +490,24 @@ void GuiCreateSurfaceMesh::ClearAll_BC()
   }
 }
 
+void GuiCreateSurfaceMesh::SelectAll_BLayer()
+{
+  for (int i = 0; i < m_Ui.m_ListWidgetPrismaticLayers->count(); ++i) {
+    m_Ui.m_ListWidgetPrismaticLayers->item(i)->setCheckState(Qt::Checked);
+  }
+}
+
+void GuiCreateSurfaceMesh::ClearAll_BLayer()
+{
+  for (int i = 0; i < m_Ui.m_ListWidgetPrismaticLayers->count(); ++i) {
+    m_Ui.m_ListWidgetPrismaticLayers->item(i)->setCheckState(Qt::Unchecked);
+  }
+}
+
 void GuiCreateSurfaceMesh::setTextFromTable()
 {
-  //EG_STOPDATE("2015-06-01");
-  m_Ui.textEdit->setText(GuiMainWindow::pointer()->getXmlSection("engrid/surface/rules").trimmed());
-  m_Ui.m_TextEditPrismaticLayers->setText(GuiMainWindow::pointer()->getXmlSection("engrid/blayer/rules").trimmed());
+  // no trimming: the rules section is stored exactly as the user typed it
+  m_Ui.textEdit->setText(GuiMainWindow::pointer()->getXmlSection("engrid/surface/rules"));
   return;
 
   QString text = "";
@@ -367,34 +555,32 @@ void GuiCreateSurfaceMesh::setTextFromTable()
 
 void GuiCreateSurfaceMesh::getTableFromText()
 {
-  QMap<QString, int> bc_map;
+  // the table is the dialog's derived form of the rules, kept for cases without a rules text; the mesher reads the
+  // rules themselves (SurfaceOperation::readVMD), with the same parser
+  QMap<QString, int> name2bc;
+  QMap<int, int>     col_of_bc;
   for (int i = 0; i < m_Ui.listWidget->count(); ++i) {
-    bc_map[m_Ui.listWidget->item(i)->text().split(":")[1].trimmed()] = i;
+    QStringList item = m_Ui.listWidget->item(i)->text().split(":");   // "CODE : NAME" (Operation::populateBoundaryCodes)
+    int bc = item[0].trimmed().toInt();
+    name2bc[item[1].trimmed()] = bc;
+    col_of_bc[bc] = i;
   }
-  m_NumCols = bc_map.size() + 3;
-  QStringList rules = m_Ui.textEdit->toPlainText().split(";", QString::SkipEmptyParts);
+  m_NumCols = m_Ui.listWidget->count() + 3;
+  QVector<VertexMeshDensity> rows;
+  QString error;
+  if (!VertexMeshDensity::parseRules(m_Ui.textEdit->toPlainText(), name2bc, rows, error)) {
+    EG_ERR_RETURN("surface mesh rules: " + error);
+  }
   m_Table.clear();
-  foreach (QString rule, rules) {
-    rule = rule.trimmed();
-    QStringList parts = rule.split("=");
-    if (parts.count() > 1) {
-      QString left = parts[0].trimmed();
-      QString right = parts[1].trimmed();
-      QStringList rows = left.split("<OR>");
-      foreach (QString row, rows) {
-        row = row.trimmed();
-        m_Table.append(QVector<QString>(m_NumCols, "1"));
-        int r = m_Table.count() - 1;
-        m_Table[r][m_NumCols - 3] = "any";
-        m_Table[r][m_NumCols - 2] = "";
-        m_Table[r][m_NumCols - 1] = right;
-        QStringList cols = row.split("<AND>");
-        foreach (QString col, cols) {
-          col = col.trimmed();
-          m_Table[r][bc_map[col]] = "2";
-        }
-      }
+  foreach (const VertexMeshDensity &row, rows) {
+    m_Table.append(QVector<QString>(m_NumCols, "1"));
+    int r = m_Table.count() - 1;
+    for (QMap<int,int>::const_iterator it = row.BCmap.constBegin(); it != row.BCmap.constEnd(); ++it) {
+      m_Table[r][col_of_bc[it.key()]] = QString::number(it.value());
     }
+    m_Table[r][m_NumCols - 3] = row.feature ? "feature" : "any";
+    m_Table[r][m_NumCols - 2] = "";
+    m_Table[r][m_NumCols - 1] = QString::number(row.density);
   }
   m_NumRows = m_Table.size();
 }
@@ -419,47 +605,4 @@ void GuiCreateSurfaceMesh::operate()
     }
   }
   GuiMainWindow::pointer()->setXmlSection("engrid/surface/table", buffer);
-  GuiMainWindow::pointer()->setXmlSection("engrid/blayer/rules", m_Ui.m_TextEditPrismaticLayers->toPlainText());
-}
-
-void GuiCreateSurfaceMesh::calc1()
-{
-  // from number of layers
-  double h0 = m_Ui.m_LineEditCalcH0->text().toDouble();
-  int    N  = m_Ui.m_SpinBoxCalcNumLayers->value();
-  double s  = m_Ui.m_DoubleSpinBoxBoundaryLayerStretchingRatio->value();
-  double h1 = h0*pow(s, double(N));
-  double H  = h0*(1.0 - pow(s, double(N)))/(1.0 - s);
-  QString num;
-  num.setNum(H);
-  m_Ui.m_LineEditCalcTotalH->setText(num);
-  num.setNum(h1);
-  m_Ui.m_LineEditCalcH1->setText(num);
-}
-
-void GuiCreateSurfaceMesh::calc2()
-{
-  double h0 = m_Ui.m_LineEditCalcH0->text().toDouble();
-  double h1 = m_Ui.m_LineEditCalcH1->text().toDouble();
-  double s  = m_Ui.m_DoubleSpinBoxBoundaryLayerStretchingRatio->value();
-  int    N  = max(1, int(logarithm(s, h1/h0)));
-  double H  = h0*(1.0 - pow(s, double(N)))/(1.0 - s);
-  QString num;
-  num.setNum(H);
-  m_Ui.m_LineEditCalcTotalH->setText(num);
-  m_Ui.m_SpinBoxCalcNumLayers->setValue(N);
-}
-
-void GuiCreateSurfaceMesh::calc3()
-{
-  double H  = m_Ui.m_LineEditCalcTotalH->text().toDouble();
-  int    N  = m_Ui.m_SpinBoxCalcNumLayers->value();
-  double s  = m_Ui.m_DoubleSpinBoxBoundaryLayerStretchingRatio->value();
-  double h0 = H*(1.0 - s)/(1.0 - pow(s, double(N)));
-  double h1 = h0*pow(s, double(N));
-  QString num;
-  num.setNum(h0);
-  m_Ui.m_LineEditCalcH0->setText(num);
-  num.setNum(h1);
-  m_Ui.m_LineEditCalcH1->setText(num);
 }

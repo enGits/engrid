@@ -20,8 +20,12 @@
 // ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 #include "surfaceoperation.h"
 
+#include <QPair>
+#include <algorithm>
+
 #include "engrid.h"
 #include "guimainwindow.h"
+#include "featuretree.h"
 
 #include <vtkSignedCharArray.h>
 #include <vtkMath.h>
@@ -37,9 +41,10 @@ SurfaceOperation::SurfaceOperation() : Operation()
 {
   //default values for determining node types and for smoothing operations
   getSet("surface meshing", "edge angle to determine fixed vertices", 180, m_EdgeAngle);
-  getSet("surface meshing", "feature angle", 30, m_FeatureAngle);
+  getSet("surface meshing", "corner angle deficit", 0.3, m_CornerAngleDeficit);
+  getSet("surface meshing", "feature snap tolerance", 0.5, m_FeatureSnapTolerance);
   getSet("surface meshing", "threshold for face orientation quality", 0.1, m_FaceOrientationThreshold);
-  m_FeatureAngle = GeometryTools::deg2rad(m_FeatureAngle);
+  m_FeatureAngle = GeometryTools::deg2rad(GuiMainWindow::pointer()->featureAngle());   // the case's angle
   m_EdgeAngle = GeometryTools::deg2rad(m_EdgeAngle);
   setEdgeAngle(m_EdgeAngle);
   m_StretchingFactor = 0;
@@ -67,49 +72,54 @@ ostream& operator<<(ostream &out, stencil_t S)
 
 stencil_t SurfaceOperation::getStencil(vtkIdType id_cell1, int j1)
 {
+  EG_GET_CELL(id_cell1, m_Grid);
+  vtkIdType p1 = pts[j1];
+  vtkIdType p2 = (j1 < num_pts - 1) ? pts[j1 + 1] : pts[0];
+  return getStencil(id_cell1, p1, p2);
+}
+
+stencil_t SurfaceOperation::getStencil(vtkIdType id_cell1, vtkIdType p1, vtkIdType p2)
+{
   stencil_t S;
-  {
-    EG_GET_CELL(id_cell1, m_Grid);
-    S.p1 = pts[j1];
-    S.p2 = pts[0];
-    if (j1 < num_pts - 1) {
-      S.p2 = pts[j1 + 1];
-    }
-  }
-  QSet<vtkIdType> cells_p1;
-  for (int i = 0; i < m_Part.n2cGSize(S.p1); ++i) {
-    vtkIdType id_cell = m_Part.n2cGG(S.p1, i);
-    if (id_cell != id_cell1) {
-      cells_p1.insert(id_cell);
-    }
-  }
-  QSet<vtkIdType> cells_p2;
-  for (int i = 0; i < m_Part.n2cGSize(S.p2); ++i) {
-    vtkIdType id_cell = m_Part.n2cGG(S.p2, i);
-    if (id_cell != id_cell1) {
-      cells_p2.insert(id_cell);
-    }
-  }
-  QSet<vtkIdType> cells = cells_p1.intersect(cells_p2);
+  S.p1 = p1;
+  S.p2 = p2;
   EG_VTKDCC(vtkIntArray, cell_code, m_Grid, "cell_code");
   S.sameBC = true;
   S.id_cell.resize(1);
   S.id_cell[0] = id_cell1;
-  foreach (vtkIdType id_cell, cells) {
-    if (isSurface(id_cell, m_Grid)) {
-      S.id_cell.push_back(id_cell);
-      if (cell_code->GetValue(id_cell) != cell_code->GetValue(id_cell1)) {
-        S.sameBC = false;
+  // the other surface cells of the edge (p1,p2): those around p1 which contain p2 as well
+  EgCellArrayView view(m_Grid);
+  vtkIdType        num_pts;
+  const vtkIdType *pts;
+  for (int i = 0; i < m_Part.n2cGSize(p1); ++i) {
+    vtkIdType id_cell = m_Part.n2cGG(p1, i);
+    if (id_cell != id_cell1) {
+      int type_cell = egCellType(m_Grid, id_cell);
+      if (type_cell == VTK_TRIANGLE || type_cell == VTK_QUAD || type_cell == VTK_POLYGON) {
+        view.get(id_cell, num_pts, pts);
+        bool has_p2 = false;
+        for (int j = 0; j < num_pts; ++j) {
+          if (pts[j] == p2) {
+            has_p2 = true;
+            break;
+          }
+        }
+        if (has_p2) {
+          S.id_cell.push_back(id_cell);
+          if (cell_code->GetValue(id_cell) != cell_code->GetValue(id_cell1)) {
+            S.sameBC = false;
+          }
+        }
       }
     }
   }
   S.id_node.resize(S.id_cell.size());
   S.type_cell.resize(S.id_cell.size());
   for (int i = 0; i < S.id_cell.size(); ++i) {
-    EG_GET_CELL(S.id_cell[i], m_Grid);
-    S.type_cell[i] = m_Grid->GetCellType(S.id_cell[i]);
+    view.get(S.id_cell[i], num_pts, pts);
+    S.type_cell[i] = egCellType(m_Grid, S.id_cell[i]);
     for (int j = 0; j < num_pts; ++j) {
-      if (pts[j] != S.p1 && pts[j] != S.p2) {
+      if (pts[j] != p1 && pts[j] != p2) {
         S.id_node[i] = pts[j];
         break;
       }
@@ -145,10 +155,47 @@ int SurfaceOperation::UpdateCurrentMeshDensity()
 
 void SurfaceOperation::readVMD()
 {
+  m_VMDvector.clear();
+  //
+  // The rules as typed are the source. The table below is what the surface mesh dialog derives from them, and only
+  // the dialog writes it: a case meshed in batch without the dialog, or with a rule edited in the file, carried a
+  // table which did not match its rules (four of the nine regression cases had an empty table beside a rule which
+  // therefore never applied to the surface, 2026-10-22). The table is read only when there is no rules text
+  // (GuiInflateMesh writes one row and no rules).
+  //
+  QString rules = GuiMainWindow::pointer()->getXmlSection("engrid/surface/rules");
+  if (!rules.trimmed().isEmpty()) {
+    QVector<int> bcs;
+    GuiMainWindow::pointer()->getAllBoundaryCodes(bcs);
+    foreach (int bc, GuiMainWindow::pointer()->getDefinedBoundaryCodes()) {   // defined but not in the grid: valid in a rule, selects no node
+      if (!bcs.contains(bc)) {
+        bcs.append(bc);
+      }
+    }
+    QMap<QString,int> name2bc;
+    foreach (int bc, bcs) {
+      name2bc[GuiMainWindow::pointer()->getBC(bc).getName()] = bc;
+    }
+    QString error;
+    if (!VertexMeshDensity::parseRules(rules, name2bc, m_VMDvector, error)) {
+      EG_ERR_RETURN("surface mesh rules: " + error);
+    }
+    static bool warned = false;
+    if (!warned && !GuiMainWindow::pointer()->getFeatureTree()) {
+      foreach (const VertexMeshDensity &row, m_VMDvector) {
+        if (row.feature) {
+          cout << "warning: a " << qPrintable(VertexMeshDensity::featureToken()) << " rule needs the feature tree of the geometry; "
+               << "this case has none, the rule selects no node" << endl;
+          warned = true;
+          break;
+        }
+      }
+    }
+    return;
+  }
   QString buffer = GuiMainWindow::pointer()->getXmlSection("engrid/surface/table").replace("\n", " ");
   int row_count = 0;
   int column_count = 0;
-  m_VMDvector.clear();
 
   if(!buffer.isEmpty()) {
     QTextStream in(&buffer, QIODevice::ReadOnly);
@@ -171,6 +218,7 @@ void SurfaceOperation::readVMD()
         }
         in >> row >> column >> formula;
         m_VMDvector[row].type = Str2VertexType(formula);
+        m_VMDvector[row].feature = (formula == "feature");
         in >> row >> column >> formula;
         if (formula == "{{{empty}}}") {
           formula = "";
@@ -287,7 +335,9 @@ void SurfaceOperation::updateNodeInfo()
   setAllCells();
   readVMD();
   l2g_t nodes = getPartNodes();
-  computeNormals();
+  // the node normals are not computed here: their only readers (LaplaceSmoother, GridSmoother) compute
+  // them themselves right before use, and this ran for every call of updateNodeInfo() -- nine per
+  // surface mesher iteration
   EG_VTKDCN(vtkCharArray_t, node_type, m_Grid, "node_type");
   EG_VTKDCN(vtkIntArray, node_type_counter, m_Grid, "node_type_counter");
   EG_VTKDCC(vtkIntArray, cell_code, m_Grid, "cell_code");
@@ -300,19 +350,63 @@ void SurfaceOperation::updateNodeInfo()
       break;
     }
   }
+  //
+  // The nodes are typed on a fresh import (all simple) and again whenever the case's feature angle is not the one
+  // the types were made with (Oliver 2026-10-22: everything the angle affects follows a change). With a feature tree
+  // the types come from its lines and vertices, built from the geometry with that angle; the angle the types were
+  // made with travels with the grid.
+  //
+  bool retype = all_simple;
+  double case_angle = GuiMainWindow::pointer()->featureAngle();
+  if (GuiMainWindow::pointer()->getFeatureTree() && fabs(typedFeatureAngle() - case_angle) > 1e-9) {
+    retype = true;
+    if (!all_simple) {
+      cout << "feature angle " << case_angle << " deg: the node types of the surface mesh are made again from the feature tree (they were made with "
+           << typedFeatureAngle() << " deg)" << endl;
+    }
+  }
 
+  EG_VTKDCN(vtkIntArray, node_specified_density, m_Grid, "node_specified_density");
   foreach (vtkIdType id_node, nodes) {
 
-    if (all_simple) {
+    if (retype) {
       node_type->SetValue(id_node, getNodeType(id_node, true));
     }
 
     //density index from table
-    EG_VTKDCN(vtkIntArray, node_specified_density, m_Grid, "node_specified_density");
+    node_specified_density->SetValue(id_node, findSmallestVMDIndex(id_node));
+  }
+  if (retype && GuiMainWindow::pointer()->getFeatureTree()) {
+    setTypedFeatureAngle(case_angle);
+  }
 
-    VertexMeshDensity nodeVMD = getVMD(id_node);
-    int idx = nodeVMD.findSmallestVMD(m_VMDvector);
-    node_specified_density->SetValue(id_node, idx);
+  //
+  // Re-validate the feature entity of every node once per pass. The stored id is a hint: it
+  // is kept only while the node is still within a fraction of the local mesh size of the
+  // entity it names, and cleared otherwise. It is never re-assigned here -- adopting the
+  // nearest entity on distance alone is how a node ends up on the opposite rim of a thin
+  // strip. There is deliberately no "only if everything is simple" gate either; that gate is
+  // why node_type is never reclassified on a reloaded case.
+  //
+  {
+    FeatureTree *ftree = GuiMainWindow::pointer()->getFeatureTree();
+    if (ftree) {
+      EG_VTKDCN(vtkDoubleArray, cl, m_Grid, "node_meshdensity_desired");
+      foreach (vtkIdType id_node, nodes) {
+        // only a node with an entity has anything to validate (and the stencil length is not free)
+        if (ftree->entityType(FeatureTree::nodeEntity(m_Grid, id_node)) != FeatureTree::NoEntity) {
+          // SurfaceMesher::operate() sets node_meshdensity_desired to 1e-6 for every node just
+          // before the first updateNodeInfo(), so the desired length alone would give a
+          // meaningless tolerance and clear every reference the exact imprint just established
+          double h = max(cl->GetValue(id_node), m_Part.getMinSurfaceStencilEdgeLength(id_node));
+          if (ftree->validateNodeEntity(m_Grid, id_node, m_FeatureSnapTolerance*h) == 0 && node_type->GetValue(id_node) == EG_FEATURE_EDGE_VERTEX) {
+            // the node has left its line: it is no feature-edge node any more (the type gates the edge swaps and
+            // the node removal; a stale EG_FEATURE_EDGE_VERTEX froze 11 slivers on a nozzle exit disc, 2026-11-10)
+            node_type->SetValue(id_node, EG_SIMPLE_VERTEX);
+          }
+        }
+      }
+    }
   }
 
   /*
@@ -347,17 +441,21 @@ void SurfaceOperation::updateNodeInfo()
 
 bool SurfaceOperation::checkSnapPointPairForBcMatch(vtkIdType id_node1, vtkIdType id_node2)
 {
-  QSet<int> bcs1, bcs2;
+  // every boundary code of node 1 has to be present at node 2
   for (int i = 0; i < m_Part.n2bcGSize(id_node1); ++i) {
-    bcs1.insert(m_Part.n2bcG(id_node1, i));
+    int  bc    = m_Part.n2bcG(id_node1, i);
+    bool found = false;
+    for (int j = 0; j < m_Part.n2bcGSize(id_node2); ++j) {
+      if (m_Part.n2bcG(id_node2, j) == bc) {
+        found = true;
+        break;
+      }
+    }
+    if (!found) {
+      return false;
+    }
   }
-  for (int i = 0; i < m_Part.n2bcGSize(id_node2); ++i) {
-    bcs2.insert(m_Part.n2bcG(id_node2, i));
-  }
-  if (bcs2.contains(bcs1)) {
-    return true;
-  }
-  return false;
+  return true;
 }
 
 void SurfaceOperation::updatePotentialSnapPoints()
@@ -378,24 +476,13 @@ void SurfaceOperation::updatePotentialSnapPoints()
   }
 
   EG_VTKDCN(vtkCharArray_t, node_type, m_Grid, "node_type");
+  FeatureTree *tree = GuiMainWindow::pointer()->getFeatureTree();
 
   foreach( vtkIdType id_node1, nodes ) {
     m_PotentialSnapPoints[id_node1].clear();
     char type1 = node_type->GetValue(id_node1);
     if (type1 != EG_FIXED_VERTEX) { // fixed vertices do not have any snap-points
-      QSet<vtkIdType> exclude_nodes;
-      if (type1 == EG_FEATURE_EDGE_VERTEX || type1 == EG_BOUNDARY_EDGE_VERTEX) {
-        for (int i = 0; i < m_Part.n2nGSize(id_node1); ++i) {
-          vtkIdType id_node2 = m_Part.n2nGG(id_node1, i);
-          char type2 = node_type->GetValue(id_node2);
-          if (type2 == EG_FEATURE_CORNER_VERTEX || type2 == EG_FIXED_VERTEX) {
-            for (int j = 0; j < m_Part.n2nGSize(id_node2); ++j) {
-              vtkIdType id_node3 = m_Part.n2nGG(id_node2, j);
-              exclude_nodes.insert(id_node3);
-            }
-          }
-        }
-      }
+      bool feature1 = (type1 == EG_FEATURE_CORNER_VERTEX || type1 == EG_FEATURE_EDGE_VERTEX);   // isFeatureNode(id_node1)
       for (int i = 0; i < m_Part.n2nGSize(id_node1); ++i) {
         vtkIdType id_node2 = m_Part.n2nGG(id_node1, i);
         char type2 = node_type->GetValue(id_node2);
@@ -413,16 +500,23 @@ void SurfaceOperation::updatePotentialSnapPoints()
             }
           }
         */
-        if (isFeatureNode(id_node1)) {
+        if (feature1) {
           char type2 = node_type->GetValue(id_node2);
           if (type1 == EG_FEATURE_EDGE_VERTEX && type2 >= type1) {
-            QVector<vtkIdType> edge_faces;
-            m_Part.getEdgeFaces(id_node1, id_node2, edge_faces);
-            if (edge_faces.size() == 2) {
-              vec3_t n1 = cellNormal(m_Grid, edge_faces[0]);
-              vec3_t n2 = cellNormal(m_Grid, edge_faces[1]);
-              if (GeometryTools::angle(n1, n2) >= m_FeatureAngle) {
+            if (tree) {
+              // along the line of the tree: the same definition as the node types (2026-10-22)
+              if (edgeAlongFeatureLine(id_node1, id_node2)) {
                 m_PotentialSnapPoints[id_node1].append(id_node2);
+              }
+            } else {
+              QVector<vtkIdType> edge_faces;
+              m_Part.getEdgeFaces(id_node1, id_node2, edge_faces);
+              if (edge_faces.size() == 2) {
+                vec3_t n1 = cellNormal(m_Grid, edge_faces[0]);
+                vec3_t n2 = cellNormal(m_Grid, edge_faces[1]);
+                if (GeometryTools::angle(n1, n2) >= m_FeatureAngle) {
+                  m_PotentialSnapPoints[id_node1].append(id_node2);
+                }
               }
             }
           }
@@ -431,7 +525,15 @@ void SurfaceOperation::updatePotentialSnapPoints()
                  || (type1 == EG_FEATURE_EDGE_VERTEX)
                  || (type1 == EG_BOUNDARY_EDGE_VERTEX && (type2 == EG_BOUNDARY_EDGE_VERTEX || type2 == EG_FIXED_VERTEX)))
           {
-            if (checkSnapPointPairForBcMatch(id_node1, id_node2)) {
+            // a boundary edge vertex snaps only along its line, i.e. across an edge which is itself a boundary edge
+            // (the definition of the node types, getEdgeType) -- on a strip one triangle wide the nodes of the other
+            // line are neighbours with the same boundary codes, and a snap across the strip stitches one surface to
+            // the other line (TP1078 wing tips, 2026-10-25)
+            bool along_line = true;
+            if (type1 == EG_BOUNDARY_EDGE_VERTEX) {
+              along_line = (getEdgeType(id_node1, id_node2) == EG_BOUNDARY_EDGE_VERTEX);
+            }
+            if (along_line && checkSnapPointPairForBcMatch(id_node1, id_node2)) {
               m_PotentialSnapPoints[id_node1].append(id_node2);
             }
           }
@@ -448,6 +550,53 @@ void SurfaceOperation::updatePotentialSnapPoints()
     */
     }
   }
+}
+
+int SurfaceOperation::reportDegenerateEdges(const QVector<vtkIdType> &cells, QString label, double fraction)
+{
+  QSet<QPair<vtkIdType, vtkIdType> > bad;
+  foreach (vtkIdType id_cell, cells) {
+    EG_GET_CELL(id_cell, m_Grid);
+    if (num_pts < 3) {
+      continue;
+    }
+    QVector<double> L(num_pts);
+    double L_max = 0;
+    for (int i = 0; i < num_pts; ++i) {
+      vec3_t a, b;
+      m_Grid->GetPoint(pts[i], a.data());
+      m_Grid->GetPoint(pts[(i + 1) % num_pts], b.data());
+      L[i] = (a - b).abs();
+      L_max = max(L_max, L[i]);
+    }
+    for (int i = 0; i < num_pts; ++i) {
+      if (L[i] < fraction*L_max) {
+        vtkIdType id1 = pts[i], id2 = pts[(i + 1) % num_pts];
+        bad.insert(qMakePair(min(id1, id2), max(id1, id2)));
+      }
+    }
+  }
+  if (bad.size() > 0) {
+    QList<QPair<vtkIdType, vtkIdType> > pairs = bad.values();
+    std::sort(pairs.begin(), pairs.end());
+    cout << "WARNING (" << qPrintable(label) << "): " << pairs.size() << " edge(s) shorter than " << fraction
+         << " x the longest edge of their face (coincident nodes, faces without area)" << endl;
+    int shown = 0;
+    foreach (auto pair, pairs) {
+      vec3_t a, b;
+      m_Grid->GetPoint(pair.first, a.data());
+      m_Grid->GetPoint(pair.second, b.data());
+      cout << "  nodes " << pair.first << " and " << pair.second << " at (" << a[0] << ", " << a[1] << ", " << a[2] << "), "
+           << (a - b).abs() << " apart" << endl;
+      if (++shown == 10) {
+        if (pairs.size() > 10) {
+          cout << "  ..." << endl;
+        }
+        break;
+      }
+    }
+  }
+  return bad.size();
 }
 
 double SurfaceOperation::edgeAngle(vtkIdType id_node1, vtkIdType id_node2)
@@ -618,6 +767,48 @@ char SurfaceOperation::getNodeType(vtkIdType id_node, bool fix_unselected)
     //if along edge
   } //if edge vertex
 
+
+  // A cone point (the tip of a nose, the corner of a fin) is not an edge feature: the
+  // surface is smooth along every direction through it, so neither the boundary codes nor
+  // the dihedral angle can see it. It shows up in the angle deficit, 2*pi minus the sum of
+  // the incident corner angles, which is zero on a smooth surface whatever its curvature.
+  FeatureTree *tree = GuiMainWindow::pointer()->getFeatureTree();
+  if (type != EG_FIXED_VERTEX && tree) {
+    // the tree found the cone points on the geometry (its vertices without lines) with the same deficit
+    if (tree->entityType(FeatureTree::nodeEntity(m_Grid, id_node)) == FeatureTree::VertexEntity) {
+      type = EG_FEATURE_CORNER_VERTEX;
+    }
+  } else if (type != EG_FIXED_VERTEX) {
+    double angle_sum = 0;
+    bool   all_tris  = true;
+    int    num_cells = m_Part.n2cGSize(id_node);
+    for (int i = 0; i < num_cells; ++i) {
+      vtkIdType id_cell = m_Part.n2cGG(id_node, i);
+      if (m_Grid->GetCellType(id_cell) != VTK_TRIANGLE) {
+        all_tris = false;
+        break;
+      }
+      EG_GET_CELL(id_cell, m_Grid);
+      for (int j = 0; j < num_pts; ++j) {
+        if (pts[j] == id_node) {
+          vec3_t xc, x1, x2;
+          m_Grid->GetPoint(pts[j], xc.data());
+          m_Grid->GetPoint(pts[(j + num_pts - 1) % num_pts], x1.data());
+          m_Grid->GetPoint(pts[(j + 1) % num_pts], x2.data());
+          vec3_t u = x1 - xc;
+          vec3_t v = x2 - xc;
+          if (u.abs() > 1e-30 && v.abs() > 1e-30) {
+            angle_sum += GeometryTools::angle(u, v);
+          }
+          break;
+        }
+      }
+    }
+    if (all_tris && num_cells >= 3 && 2*M_PI - angle_sum >= m_CornerAngleDeficit) {
+      type = EG_FEATURE_CORNER_VERTEX;
+    }
+  }
+
   return type;
 }
 
@@ -684,10 +875,19 @@ char SurfaceOperation::getEdgeType(vtkIdType id_node1, vtkIdType id_node2, bool 
       edge = EG_FEATURE_EDGE_VERTEX;
     }
     */
-    vec3_t n1 = cellNormal(m_Grid, neighbour_cells[0]);
-    vec3_t n2 = cellNormal(m_Grid, neighbour_cells[1]);
-    if (GeometryTools::angle(n1, n2) > m_FeatureAngle) {
-      edge = EG_FEATURE_EDGE_VERTEX;
+    // a feature edge is an edge along a line of the feature tree -- one definition for the mesher and the layer, made
+    // from the geometry with the case's angle (2026-10-22); the dihedral of the working mesh only where there is no
+    // tree (a grid without geometry)
+    if (GuiMainWindow::pointer()->getFeatureTree()) {
+      if (edgeAlongFeatureLine(id_node1, id_node2)) {
+        edge = EG_FEATURE_EDGE_VERTEX;
+      }
+    } else {
+      vec3_t n1 = cellNormal(m_Grid, neighbour_cells[0]);
+      vec3_t n2 = cellNormal(m_Grid, neighbour_cells[1]);
+      if (GeometryTools::angle(n1, n2) > m_FeatureAngle) {
+        edge = EG_FEATURE_EDGE_VERTEX;
+      }
     }
 
     // check the boundary codes
@@ -709,6 +909,59 @@ char SurfaceOperation::getEdgeType(vtkIdType id_node1, vtkIdType id_node2, bool 
   return edge;
 }
 
+/**
+ * What getVMD() + VertexMeshDensity::findSmallestVMD() computed, without building a VertexMeshDensity
+ * (a QMap per node) for every node: a row matches when its node set names the node, or -- with no node
+ * set -- when its type is the node's type or -1, every boundary code it lists with 0 or 2 is absent or
+ * present at the node accordingly (1 = do not care), and -- a <FEATURE> row -- the node lies on an entity
+ * of the feature tree (a line or a vertex). Of the matching rows the one with the smallest density wins,
+ * the first one on a tie.
+ */
+int SurfaceOperation::findSmallestVMDIndex(vtkIdType id_node)
+{
+  EG_VTKDCN(vtkCharArray_t, node_type, m_Grid, "node_type");
+  EG_VTKDCC(vtkIntArray, cell_code, m_Grid, "cell_code");
+  char type = node_type->GetValue(id_node);
+  FeatureTree *tree = GuiMainWindow::pointer()->getFeatureTree();
+  bool on_feature = tree && tree->entityType(FeatureTree::nodeEntity(m_Grid, id_node)) != FeatureTree::NoEntity;
+  EgSmallVector<int, 16> bcs;   // the codes of all cells around the node, as getVMD() collected them
+  for (int i = 0; i < m_Part.n2cGSize(id_node); ++i) {
+    bcs.insertUnique(cell_code->GetValue(m_Part.n2cGG(id_node, i)));
+  }
+  int    ret   = -1;
+  double Lmin  = 0;
+  bool   first = true;
+  for (int i = 0; i < m_VMDvector.size(); ++i) {
+    const VertexMeshDensity &rule = m_VMDvector[i];
+    bool match;
+    if (rule.nodeset.size() > 0) {
+      match = rule.nodeset.contains(id_node);
+    } else {
+      match = (rule.type == type || rule.type == -1) && (!rule.feature || on_feature);
+      if (match) {
+        for (QMap<int,int>::const_iterator it = rule.BCmap.constBegin(); it != rule.BCmap.constEnd(); ++it) {
+          int node_value = bcs.contains(it.key()) ? 2 : 0;
+          if (it.value() != node_value && it.value() != 1) {
+            match = false;
+            break;
+          }
+        }
+      }
+    }
+    if (match) {
+      if (first) {
+        ret   = i;
+        Lmin  = rule.density;
+        first = false;
+      } else if (rule.density < Lmin) {
+        ret  = i;
+        Lmin = rule.density;
+      }
+    }
+  }
+  return ret;
+}
+
 VertexMeshDensity SurfaceOperation::getVMD( vtkIdType id_node )
 {
   g2l_t _nodes = getPartLocalNodes();
@@ -722,6 +975,8 @@ VertexMeshDensity SurfaceOperation::getVMD( vtkIdType id_node )
   VMD.type = node_type->GetValue( id_node );
   VMD.density = 0;
   VMD.CurrentNode = id_node;
+  FeatureTree *tree = GuiMainWindow::pointer()->getFeatureTree();
+  VMD.feature = tree && tree->entityType(FeatureTree::nodeEntity(m_Grid, id_node)) != FeatureTree::NoEntity;
 
   foreach( int i_cell, n2c[_nodes[id_node]] ) {
     vtkIdType id_cell = cells[i_cell];
@@ -788,59 +1043,68 @@ QVector <vtkIdType> SurfaceOperation::getPotentialSnapPoints( vtkIdType id_node 
 
 bool SurfaceOperation::isCell(vtkIdType id_node1, vtkIdType id_node2, vtkIdType id_node3)
 {
-  QVector <vtkIdType> EdgeCells_12;
-  QVector <vtkIdType> EdgeCells_13;
-  QVector <vtkIdType> inter;
-
-  getEdgeCells( id_node1, id_node2, EdgeCells_12 );
-  getEdgeCells( id_node1, id_node3, EdgeCells_13 );
-  qcontIntersection( EdgeCells_12, EdgeCells_13, inter );
-  if(inter.size()>1) {
-    qWarning()<<"(id_node1, id_node2, id_node3)="<<"("<<id_node1<<", "<<id_node2<<", "<<id_node3<<")";
-    qWarning()<<"EdgeCells_12="<<EdgeCells_12;
-    qWarning()<<"EdgeCells_13="<<EdgeCells_13;
-    qWarning()<<"inter="<<inter;
+  // the cells around node 1 which contain nodes 2 and 3 as well
+  int num_found = 0;
+  for (int i = 0; i < m_Part.n2cGSize(id_node1); ++i) {
+    vtkIdType id_cell = m_Part.n2cGG(id_node1, i);
+    bool has2 = false;
+    bool has3 = false;
+    EG_GET_CELL(id_cell, m_Grid);
+    for (int j = 0; j < num_pts; ++j) {
+      if (pts[j] == id_node2) {
+        has2 = true;
+      }
+      if (pts[j] == id_node3) {
+        has3 = true;
+      }
+    }
+    if (has2 && has3) {
+      ++num_found;
+    }
+  }
+  if (num_found > 1) {
+    qWarning() << "(id_node1, id_node2, id_node3)=" << "(" << id_node1 << ", " << id_node2 << ", " << id_node3 << ")"
+               << "shared by" << num_found << "cells";
     writeGrid(m_Grid, "abort");
     EG_BUG;// multiple cells in the same place
   }
-  if(DebugLevel>100) {
-    qDebug()<<"(id_node1, id_node2, id_node3)="<<"("<<id_node1<<", "<<id_node2<<", "<<id_node3<<")";
-    qDebug()<<"EdgeCells_12="<<EdgeCells_12;
-    qDebug()<<"EdgeCells_13="<<EdgeCells_13;
-    qDebug()<<"inter="<<inter;
-  }
-  return(inter.size()>0);
+  return num_found > 0;
 }
 
 void SurfaceOperation::computeNormals()
 {
   EG_VTKDCC(vtkIntArray, cell_code, m_Grid, "cell_code");
   m_NodeNormal.fill(vec3_t(0,0,0), m_Grid->GetNumberOfPoints());
+  EgSmallVector<int, 8>    bcs;
+  EgSmallVector<vec3_t, 8> normal;
   for (vtkIdType id_node = 0; id_node < m_Grid->GetNumberOfPoints(); ++id_node) {
     if (m_Part.localNode(id_node) != -1) {
-      QSet<int> bcs;
+      // the selected boundary codes at this node, in the order the former QSet<int> iterated them
+      bcs.clear();
       for (int i = 0; i < m_Part.n2cGSize(id_node); ++i) {
         vtkIdType id_cell = m_Part.n2cGG(id_node, i);
         if (isSurface(id_cell, m_Grid)) {
           int bc = cell_code->GetValue(id_cell);
           if (m_BoundaryCodes.contains(bc)) {
-            bcs.insert(bc);
+            bcs.insertUnique(bc);
           }
         }
       }
+      egQSetOrder(bcs);
       int num_bcs = bcs.size();
-      QVector<vec3_t> normal(num_bcs, vec3_t(0,0,0));
-      QMap<int,int> bcmap;
-      int i_bc = 0;
-      foreach (int bc, bcs) {
-        bcmap[bc] = i_bc;
-        ++i_bc;
+      normal.resize(num_bcs);
+      for (int i = 0; i < num_bcs; ++i) {
+        normal[i] = vec3_t(0,0,0);
       }
       for (int i = 0; i < m_Part.n2cGSize(id_node); ++i) {
         vtkIdType id_cell = m_Part.n2cGG(id_node, i);
         if (isSurface(id_cell, m_Grid)) {
           int bc = cell_code->GetValue(id_cell);
           if (m_BoundaryCodes.contains(bc)) {
+            int i_bc = 0;
+            while (bcs[i_bc] != bc) {
+              ++i_bc;
+            }
             EG_GET_CELL(id_cell, m_Grid);
             vec3_t a, b, c;
             for (int j = 0; j < num_pts; ++j) {
@@ -864,7 +1128,7 @@ void SurfaceOperation::computeNormals()
             vec3_t n = u.cross(v);
             n.normalise();
             if (checkVector(n)) {
-              normal[bcmap[bc]] -= alpha*n;
+              normal[i_bc] -= alpha*n;
             }
           }
         }
@@ -926,6 +1190,41 @@ double SurfaceOperation::getSurfaceDeviation(vtkIdType id_node)
     d *= 1.0/m_Part.n2nGSize(id_node);
   }
   return d;
+}
+
+bool SurfaceOperation::edgeAlongFeatureLine(vtkIdType id_node1, vtkIdType id_node2)
+{
+  FeatureTree *tree = GuiMainWindow::pointer()->getFeatureTree();
+  if (!tree) {
+    return false;
+  }
+  return tree->edgeAlongLine(m_Grid, id_node1, id_node2, m_Part);
+}
+
+static const char *typed_feature_angle_field = "node_types_feature_angle";
+
+double SurfaceOperation::typedFeatureAngle()
+{
+  vtkDoubleArray *a = vtkDoubleArray::SafeDownCast(m_Grid->GetFieldData()->GetArray(typed_feature_angle_field));
+  if (!a || a->GetNumberOfTuples() < 1) {
+    return 0;
+  }
+  return a->GetValue(0);
+}
+
+void SurfaceOperation::setTypedFeatureAngle(double degrees)
+{
+  vtkDoubleArray *a = vtkDoubleArray::SafeDownCast(m_Grid->GetFieldData()->GetArray(typed_feature_angle_field));
+  if (!a) {
+    EG_VTKSP(vtkDoubleArray, b);
+    b->SetName(typed_feature_angle_field);
+    b->SetNumberOfValues(1);
+    b->SetValue(0, degrees);
+    m_Grid->GetFieldData()->AddArray(b);
+  } else {
+    a->SetNumberOfValues(1);
+    a->SetValue(0, degrees);
+  }
 }
 
 bool SurfaceOperation::isFeatureNode(vtkIdType id_node)

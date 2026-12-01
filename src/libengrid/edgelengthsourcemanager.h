@@ -53,7 +53,7 @@ public:
   void   populateListWidget();
 
   void read();
-  void readRules(vtkUnstructuredGrid *grid);
+  void readRules(vtkUnstructuredGrid *grid, const QVector<bool> *feature_nodes = NULL);   ///< the surface rules as sources; feature_nodes: see RuleEdgeLengthSource
   void readBoundaryLayerRules(vtkUnstructuredGrid *grid);
   void write();
   void edit();
@@ -62,6 +62,9 @@ public:
   void addCone();
   void addBox();
   void addPipe();
+  void addGeometry();
+
+  const QList<EdgeLengthSource*>& sources() const { return m_Sources; }   ///< the sources as read (for the 3D view)
 
   void clear();
 

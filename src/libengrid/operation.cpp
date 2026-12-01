@@ -42,6 +42,8 @@
 #include <QApplication>
 #include <QTime>
 
+#include <exception>
+
 #include "geometrytools.h"
 
 using namespace GeometryTools;
@@ -79,8 +81,7 @@ Operation::Operation()
 {
   m_Grid = NULL;
   lock_gui = false;
-  m_quicksave = false;
-  m_resetoperationcounter = false;
+  m_UndoSeq = 0;
   err = NULL;
   autoset = true;
   m_TypeName = "undefined";
@@ -105,15 +106,21 @@ void OperationThread::run()
 {
   try {
     GuiMainWindow::lock();
-    GuiMainWindow::pointer()->setBusy();
     op->operate();
     cout << "secs. for " << qPrintable(op->getTypeName()) << ": " << op->elapsedTime() << endl;
   } catch (Error err) {
     op->err = new Error();
     *(op->err) = err;
+  } catch (std::exception &e) {
+    // a throw of a library (OpenVDB, CGAL, VTK, the standard library) would otherwise leave the thread uncaught and
+    // terminate the program -- OpenVDB's "Non-zero scale values required" took the GUI down on 2026-10-25
+    op->err = new Error();
+    op->err->setType(Error::ExitOperation);
+    op->err->setText(QString("%1: %2").arg(op->getTypeName()).arg(e.what()));
   }
   GuiMainWindow::unlock();
-  GuiMainWindow::pointer()->setIdle();
+  // the GUI thread takes it from here: idle, boundary codes, one redraw (widgets and the render window are its own)
+  QMetaObject::invokeMethod(GuiMainWindow::pointer(), "operationFinished", Qt::QueuedConnection);
 }
 
 void Operation::setTypeName(QString name)
@@ -125,20 +132,51 @@ void Operation::setTypeName(QString name)
   m_TypeName = name.right(name.size() - i);
 }
 
+static int s_OperatorDepth = 0;   ///< nesting of foreground operator() calls: a sub-operation takes no undo snapshot
+
+struct OperatorDepth
+{
+  OperatorDepth()  { ++s_OperatorDepth; }
+  ~OperatorDepth() { --s_OperatorDepth; }
+};
+
+void Operation::snapshotForUndo()
+{
+  m_UndoSeq = 0;
+  if (!undoable()) {
+    return;
+  }
+  GuiMainWindow *gui = GuiMainWindow::pointer();
+  if (!gui || m_Grid != gui->getGrid()) {
+    return;   // not the main grid
+  }
+  if (QThread::currentThread() != QCoreApplication::instance()->thread()) {
+    return;   // called from inside a running background operation
+  }
+  if (s_OperatorDepth > 0) {
+    return;   // a sub-operation of a foreground operation
+  }
+  m_UndoSeq = gui->undoSnapshot(getTypeName());
+}
+
 void Operation::operator()()
 {
   setStartTime();
   if (lock_gui) {
     if (GuiMainWindow::tryLock()) {
       checkGrid();
+      snapshotForUndo();
       thread.setOperation(this);
       GuiMainWindow::unlock();
+      GuiMainWindow::pointer()->setBusy();
       thread.start(QThread::LowPriority);
     } else {
       QMessageBox::warning(NULL, "not permitted", "Operation is not permitted while background process is running!");
     }
   } else {
     checkGrid();
+    snapshotForUndo();
+    OperatorDepth depth_guard;
     const bool gui_thread = QThread::currentThread() == QCoreApplication::instance()->thread();
     if (gui_thread) {
       try {
@@ -147,13 +185,18 @@ void Operation::operator()()
         QApplication::restoreOverrideCursor();
         cout << "secs. for " << qPrintable(getTypeName()) << ": " << elapsedTime() << endl;
       } catch (Error err) {
+        QApplication::restoreOverrideCursor();   // the wait cursor stayed until the next operation (2026-11-13)
+        err.display();
+      } catch (std::exception &e) {
+        QApplication::restoreOverrideCursor();
+        Error err;
+        err.setType(Error::ExitOperation);
+        err.setText(QString("%1: %2").arg(getTypeName()).arg(e.what()));
         err.display();
       }
     } else {
       operate();
     }
-    if(m_resetoperationcounter) GuiMainWindow::pointer()->resetOperationCounter();
-    if(m_quicksave) GuiMainWindow::pointer()->quickSave();
   }
 }
 
@@ -247,7 +290,7 @@ void Operation::eliminateDuplicateCells(bool surf_only)
       for (int i = 0; i < num_pts; ++i) {
         nodes[i] = pts[i];
       }
-      qSort(nodes);
+      std::sort(nodes.begin(), nodes.end());
       cell_nodes[id_cell] = nodes;
     }
   }

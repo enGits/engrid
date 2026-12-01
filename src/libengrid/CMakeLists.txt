@@ -19,10 +19,19 @@
 # +                                                                      +
 # ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 
-set (CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -DTETLIBRARY")
+# TETLIBRARY is propagated by the bundled tet target.
 
 SET(libengrid_HEADERS
+  batchdriver.h
+  dualiser.h
+  volumemesher.h
+  facemesh.h
+  facemeshgrid.h
+  dnmwriter.h
+  createdualmesh.h
+  egcontainers.h
   blenderreader.h
+  objreader.h
   blenderwriter.h
   boundarycondition.h
   boundarylayeroperation.h
@@ -35,12 +44,21 @@ SET(libengrid_HEADERS
   checkerboardgraphiterator.h
   checkforoverlap.h
   checksurfaceintegrity.h
+  surfacehealthreport.h
+  fillholes.h
+  surfacerepair.h
+  farfieldbox.h
   containertricks.h
   correctsurfaceorientation.h
+  createboundarylayer.h
   createboundarylayershell.h
-  createcadtesselation.h
-  createhexcore.h
+  createoffsetsurface.h
+  vdboffsetsurface.h
+  shelllayer.h
+  divideshelllayer.h
+  terminateshelllayer.h
   createvolumemesh.h
+  createcadtesselation.h
   curve.h
   deletecells.h
   deletepickedcell.h
@@ -62,6 +80,7 @@ SET(libengrid_HEADERS
   engrid_version.h
   error.h
   facefinder.h
+  featuretree.h
   filetemplate.h
   fixcadgeometry.h
   fixstl.h
@@ -75,20 +94,18 @@ SET(libengrid_HEADERS
   gmshreader.h
   gmshwriter.h
   gridsmoother.h
-  guicreateboundarylayer.h
-  guicreatehexcore.h
+  gridundostack.h
   guicreatesurfacemesh.h
-  guicreatevolumemesh.h
   guideletebadaspecttris.h
   guidivideboundarylayer.h
   guiedgelengthsourcebox.h
   guiedgelengthsourcecone.h
+  guiedgelengthsourcegeometry.h
   guiedgelengthsourcepipe.h
   guiedgelengthsourcesphere.h
   guieditboundaryconditions.h
   guiimproveaspectratio.h
   guimainwindow.h
-  guimergevolumes.h
   guimirrormesh.h
   guinormalextrusion.h
   guipick.h
@@ -99,9 +116,10 @@ SET(libengrid_HEADERS
   guisurfacemesher.h
   guitransform.h
   guivolumedelegate.h
-  guiypluscalculator.h
+  guiflowconditions.h
   insertpoints.h
   iooperation.h
+  layerrules.h
   iterator.h
   laplacesmoother.h
   layeriterator.h
@@ -122,7 +140,6 @@ SET(libengrid_HEADERS
   neutralwriter.h
   nodelayeriterator.h
   octree.h
-  openfoamcase.h
   solvertools.h
   operation.h
   optimisation.h
@@ -161,6 +178,7 @@ SET(libengrid_HEADERS
   surfacenodemovementcheck.h
   surfaceoperation.h
   swaptriangles.h
+  teestreambuf.h
   tetgenoperation.h
   text3d.h
   timer.h
@@ -184,33 +202,25 @@ SET(libengrid_HEADERS
   vtkreader.h
   xmlhandler.h
   guifillplane.h
+  guirepairsurface.h
   fillplane.h
   drnumwriter.h
   computemeshdensity.h
-  converttopolymesh.h
-  guicreatehexshell.h
-  guiconverttopolymesh.h
-  createhexibmesh.h
-  guicreatehexibmesh.h
-  restricttoavailablevolumecells.h
 )
 
 SET(libengrid_FORMS
   guibooleangeometryoperation.ui
-  guicreateboundarylayer.ui
-  guicreatehexcore.ui
   guicreatesurfacemesh.ui
-  guicreatevolumemesh.ui
   guideletebadaspecttris.ui
   guidivideboundarylayer.ui
   guiedgelengthsourcebox.ui
   guiedgelengthsourcecone.ui
+  guiedgelengthsourcegeometry.ui
   guiedgelengthsourcepipe.ui
   guiedgelengthsourcesphere.ui
   guieditboundaryconditions.ui
   guiimproveaspectratio.ui
   guimainwindow.ui
-  guimergevolumes.ui
   guimirrormesh.ui
   guinormalextrusion.ui
   guipick.ui
@@ -219,24 +229,25 @@ SET(libengrid_FORMS
   guisurfacemesher.ui
   guitransform.ui
   guifillplane.ui
-  guicreatehexshell.ui
-  guiconverttopolymesh.ui
-  guicreatehexibmesh.ui
-  guiypluscalculator.ui
+  guirepairsurface.ui
+  guiflowconditions.ui
 )
 
-# QT4_WRAP_CPP(libengrid_HEADERS_MOC ${libengrid_HEADERS})
-# QT4_WRAP_UI(libengrid_FORMS_HEADERS ${libengrid_FORMS})
-# QT4_ADD_RESOURCES(libengrid_RESOURCES_RCC engrid.qrc)
-
-qt_wrap_cpp(libengrid_HEADERS_MOC ${libengrid_HEADERS})
-qt_wrap_ui(libengrid_FORMS_HEADERS ${libengrid_FORMS})
-qt_add_resources(libengrid_RESOURCES_RCC engrid.qrc)
+# Qt's target-aware generators inherit include paths and compile definitions.
 
 SET(libengrid_SOURCES
   ${libengrid_HEADERS}
-  ${linengrid_HEADERS_MOC}
+  batchdriver.cpp
+  dualiser.cpp
+  facemeshgrid.cpp
+  dnmwriter.cpp
+  createdualmesh.cpp
   blenderreader.cpp
+  objreader.cpp
+  surfacehealthreport.cpp
+  fillholes.cpp
+  surfacerepair.cpp
+  farfieldbox.cpp
   blenderwriter.cpp
   boundarycondition.cpp
   boundarylayeroperation.cpp
@@ -249,10 +260,15 @@ SET(libengrid_SOURCES
   checkforoverlap.cpp
   checksurfaceintegrity.cpp
   correctsurfaceorientation.cpp
+  createboundarylayer.cpp
   createboundarylayershell.cpp
-  createcadtesselation.cpp
-  createhexcore.cpp
+  createoffsetsurface.cpp
+  vdboffsetsurface.cpp
+  shelllayer.cpp
+  divideshelllayer.cpp
+  terminateshelllayer.cpp
   createvolumemesh.cpp
+  createcadtesselation.cpp
   curve.cpp
   deletecells.cpp
   deletepickedcell.cpp
@@ -262,6 +278,7 @@ SET(libengrid_SOURCES
   deletevolumegrid.cpp
   dialoglineedit.cpp
   dolfynwriter.cpp
+  edgelengthsource.cpp
   edgelengthsourcemanager.cpp
   egvtkinteractorstyle.cpp
   egvtkobject.cpp
@@ -269,6 +286,7 @@ SET(libengrid_SOURCES
   eliminatesmallbranches.cpp
   error.cpp
   facefinder.cpp
+  featuretree.cpp
   filetemplate.cpp
   fixcadgeometry.cpp
   fixstl.cpp
@@ -281,20 +299,19 @@ SET(libengrid_SOURCES
   gmshreader.cpp
   gmshwriter.cpp
   gridsmoother.cpp
-  guicreateboundarylayer.cpp
-  guicreatehexcore.cpp
+  gridundostack.cpp
+  volumemesher.cpp
   guicreatesurfacemesh.cpp
-  guicreatevolumemesh.cpp
   guideletebadaspecttris.cpp
   guidivideboundarylayer.cpp
   guiedgelengthsourcebox.cpp
   guiedgelengthsourcecone.cpp
+  guiedgelengthsourcegeometry.cpp
   guiedgelengthsourcepipe.cpp
   guiedgelengthsourcesphere.cpp
   guieditboundaryconditions.cpp
   guiimproveaspectratio.cpp
   guimainwindow.cpp
-  guimergevolumes.cpp
   guimirrormesh.cpp
   guinormalextrusion.cpp
   guipick.cpp
@@ -305,9 +322,11 @@ SET(libengrid_SOURCES
   guisurfacemesher.cpp
   guitransform.cpp
   guivolumedelegate.cpp
-  guiypluscalculator.cpp
+  guiflowconditions.cpp
+  flowconditions.cpp
   insertpoints.cpp
   iooperation.cpp
+  layerrules.cpp
   iterator.cpp
   laplacesmoother.cpp
   layeriterator.cpp
@@ -321,7 +340,6 @@ SET(libengrid_SOURCES
   neutralwriter.cpp
   nodelayeriterator.cpp
   octree.cpp
-  openfoamcase.cpp
   solvertools.cpp
   operation.cpp
   optimisation.cpp
@@ -356,8 +374,8 @@ SET(libengrid_SOURCES
   surfacenodemovementcheck.cpp
   surfaceoperation.cpp
   swaptriangles.cpp
-  text3d.cpp
   tetgenoperation.cpp
+  text3d.cpp
   timer.cpp
   triangle.cpp
   triangularcadinterface.cpp
@@ -377,34 +395,62 @@ SET(libengrid_SOURCES
   vtkreader.cpp
   xmlhandler.cpp
   guifillplane.cpp
+  guirepairsurface.cpp
   fillplane.cpp
   drnumwriter.cpp
   computemeshdensity.cpp
-  converttopolymesh.cpp
-  guicreatehexshell.cpp
-  guiconverttopolymesh.cpp
-  createhexibmesh.cpp
-  guicreatehexibmesh.cpp
-  restricttoavailablevolumecells.cpp
 )
 
 
-ADD_LIBRARY(libengrid SHARED ${libengrid_SOURCES} ${libengrid_HEADERS_MOC} ${libengrid_FORMS_HEADERS} ${libengrid_RESOURCES_RCC})
+ADD_LIBRARY(libengrid SHARED ${libengrid_SOURCES} ${libengrid_FORMS} engrid.qrc)
+set_target_properties(libengrid PROPERTIES AUTOMOC ON AUTOUIC ON AUTORCC ON)
+# vcpkg host rcc may support zstd while the target Qt does not. Use the
+# zlib resource format supported by both, independent of host-tool defaults.
+set_property(TARGET libengrid PROPERTY AUTORCC_OPTIONS --compress-algo=zlib)
 
 if(${CMAKE_SYSTEM_NAME} MATCHES "Darwin")
   SET_TARGET_PROPERTIES(libengrid PROPERTIES MACOSX_RPATH 1)
 endif()
 
 SET_TARGET_PROPERTIES(libengrid PROPERTIES VERSION ${ENGRID_VERSION})
-SET_TARGET_PROPERTIES(libengrid PROPERTIES COMPILE_FLAGS "-Wno-deprecated")
-
-if(${CMAKE_SYSTEM_NAME} MATCHES "Darwin")
-  target_link_libraries(libengrid tet)
-  target_link_libraries(libengrid ${QT_LIBRARIES})
-  target_link_libraries(libengrid ${VTK_LIBRARIES})
+set_target_properties(libengrid PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
+# Public GUI headers include AUTOUIC output, so consumers need its build path.
+# Multi-config generators (Visual Studio/Xcode) use include_<configuration>.
+set(_engrid_autogen_dir "${CMAKE_CURRENT_BINARY_DIR}/libengrid_autogen")
+set_target_properties(libengrid PROPERTIES AUTOGEN_BUILD_DIR "${_engrid_autogen_dir}")
+get_property(_engrid_multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+if(_engrid_multi_config)
+  set(_engrid_ui_include "${_engrid_autogen_dir}/include_$<CONFIG>")
+else()
+  set(_engrid_ui_include "${_engrid_autogen_dir}/include")
+endif()
+target_include_directories(libengrid PUBLIC
+  "$<BUILD_INTERFACE:${_engrid_ui_include}>"
+  "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}"
+  "${PROJECT_SOURCE_DIR}" "${PROJECT_BINARY_DIR}")
+target_link_libraries(libengrid PUBLIC tet CGAL::CGAL
+  Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Network Qt6::Xml Qt6::OpenGLWidgets)
+target_compile_definitions(libengrid PUBLIC
+  $<$<CONFIG:Debug>:QT_DEBUG> $<$<NOT:$<CONFIG:Debug>>:QT_NO_DEBUG>)
+if(WIN32)
+  # Keep our runtime DLL beside engrid.exe for direct build-tree execution.
+  set_target_properties(libengrid PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/$<CONFIG>")
+  target_compile_definitions(libengrid PUBLIC DLL_EXPORT)
+  target_link_libraries(libengrid PRIVATE Psapi)
+endif()
+if(PROFILING)
+  target_compile_options(libengrid PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/Zi> $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-g>)
 endif()
 
-target_link_libraries(libengrid ${VTK_LIBRARIES})
-INSTALL(TARGETS libengrid LIBRARY DESTINATION lib${LIB_SUFFIX})
+target_link_libraries(libengrid PUBLIC ${VTK_LIBRARIES})
+if(ENGRID_USE_OPENVDB AND OpenVDB_FOUND)
+  target_link_libraries(libengrid PRIVATE OpenVDB::openvdb)
+  target_compile_definitions(libengrid PUBLIC ENGRID_USE_OPENVDB)
+endif()
+if(ENGRID_USE_CGNS)
+  target_compile_definitions(libengrid PUBLIC CGNS_SUPPORT)
+  target_link_libraries(libengrid PRIVATE $<IF:$<TARGET_EXISTS:CGNS::cgns_shared>,CGNS::cgns_shared,CGNS::cgns_static>)
+endif()
 INSTALL(FILES ${libengrid_HEADERS} DESTINATION include/engrid)
 

@@ -27,6 +27,8 @@ template <class UI> class GuiEdgeLengthSourceDlg;
 template <class UI> class GuiEdgeLengthSource;
 
 #include "egvtkobject.h"
+#include <vtkSmartPointer.h>
+#include <vtkPolyData.h>
 
 
 class EdgeLengthSource : public EgVtkObject
@@ -39,10 +41,17 @@ protected: // attributes
 
 public:
 
+  virtual ~EdgeLengthSource() {}   // deleted through the base pointer by EdgeLengthSourceManager (2026-10-23/26)
   virtual bool    read(QString) { return false; }
   virtual QString write() { return QString(); }
   virtual void    config() {}
   virtual double  edgeLength(vec3_t x) = 0;
+
+  /// the shape of the source for the 3D view (NULL: nothing to draw)
+  virtual vtkSmartPointer<vtkPolyData> displaySurface() { return vtkSmartPointer<vtkPolyData>(); }
+
+  /// a closed frustum from x1 (radius r1) to x2 (radius r2) with n segments: the shape of the cone and the pipe sources
+  static vtkSmartPointer<vtkPolyData> frustum(vec3_t x1, vec3_t x2, double r1, double r2, int n = 48);
 
   void setName(QString name) { m_Name = name; }
   QString name() { return m_Name; }

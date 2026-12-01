@@ -19,6 +19,13 @@
 // +                                                                      +
 // ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 #include "foamwriter.h"
+#include "dualiser.h"
+#include "teestreambuf.h"
+
+#include <QMessageBox>
+#include <QFile>
+#include <fstream>
+#include <QPushButton>
 #include "volumedefinition.h"
 #include "guimainwindow.h"
 
@@ -32,9 +39,10 @@ FoamWriter::FoamWriter()
   setExtension("");
   m_CreateCellZones = true;
   m_NoDialog = false;
+  m_Dualise = false;
 }
 
-void FoamWriter::writePoints(const PolyMesh &poly)
+void FoamWriter::writePoints(const FaceMesh &poly)
 {
   QString filename = m_Path + "points";
   QFile file(filename);
@@ -66,7 +74,7 @@ void FoamWriter::writePoints(const PolyMesh &poly)
   f << "// ************************************************************************* //\n\n\n";
 }
 
-void FoamWriter::writeFaces(const PolyMesh &poly)
+void FoamWriter::writeFaces(const FaceMesh &poly)
 {
   QString filename = m_Path + "faces";
   QFile file(filename);
@@ -104,7 +112,7 @@ void FoamWriter::writeFaces(const PolyMesh &poly)
   f << "// ************************************************************************* //\n\n\n";
 }
 
-void FoamWriter::writeOwner(const PolyMesh &poly)
+void FoamWriter::writeOwner(const FaceMesh &poly)
 {
   QString filename = m_Path + "owner";
   QFile file(filename);
@@ -134,7 +142,7 @@ void FoamWriter::writeOwner(const PolyMesh &poly)
   f << "// ************************************************************************* //\n\n\n";
 }
 
-void FoamWriter::writeNeighbour(const PolyMesh &poly)
+void FoamWriter::writeNeighbour(const FaceMesh &poly)
 {
   QString filename = m_Path + "neighbour";
   QFile file(filename);
@@ -169,7 +177,7 @@ void FoamWriter::writeNeighbour(const PolyMesh &poly)
   f << "// ************************************************************************* //\n\n\n";
 }
 
-void FoamWriter::writeBoundary(const PolyMesh &poly)
+void FoamWriter::writeBoundary(const FaceMesh &poly)
 {
   QString filename = m_Path + "boundary";
   QFile file(filename);
@@ -318,15 +326,15 @@ PolyMesh* FoamWriter::createSinglePolyMesh()
       volume.extractToVtkGrid(vol_grid);
       volume.setOriginalOrientation();
       if (i == 0) {
-        poly = new PolyMesh(vol_grid, false, 0.0, false);
+        poly = new PolyMesh(vol_grid, m_Dualise, 0.0, false);
       } else {
-        PolyMesh vol_poly(vol_grid, false, 0.0, false);
+        PolyMesh vol_poly(vol_grid, m_Dualise, 0.0, false);
         poly->merge(&vol_poly);
       }
       m_CellZoneLimits.append(poly->numPolyCells());
     }
   } else {
-    poly = new PolyMesh(m_Grid, false, 0.0, false);
+    poly = new PolyMesh(m_Grid, m_Dualise, 0.0, false);
   }
   return poly;
 }
@@ -381,9 +389,108 @@ void FoamWriter::writeSingleVolume()
         writeCellZones();
       }
       delete poly;
+      touchFoamFile(file_name);
     } catch (Error err) {
       err.display();
     }
+  }
+}
+
+void FoamWriter::writeDual()
+{
+  if (mainWindow()->getAllVols().size() > 1) {
+    EG_ERR_RETURN("The dual mesh is written for a single volume; this grid has several.");
+  }
+  readOutputDirectory();
+  if (!isValid()) {
+    return;
+  }
+  QString dir = getFileName();
+  QString log_name = dir + "/dual_validation.log";
+  // the defaults of the batch driver (--dual full): feature angle 30 degrees, prism columns split per side at
+  // feature edges (sharp edges and borders of boundary codes), the end rule automatic, validated
+  Dualiser dual(m_Grid, 30.0, true);
+  dual.setVerbose(true);
+  dual.setTopSplit(0);   // the end rule picks itself: faces on a layer without steps, tets where the layer has steps
+  // the dualiser's report (construction and validation) goes to a file beside the mesh; the output window gets the
+  // summary lines only, the listings of the cells and faces concerned stay in the file
+  std::ofstream log_file(qPrintable(log_name));
+  bool log_ok = log_file.is_open();
+  TeeStreamBuf tee(std::cout.rdbuf(), log_file.rdbuf());
+  std::streambuf *window = std::cout.rdbuf();
+  if (log_ok) {
+    std::cout.rdbuf(&tee);
+    dual.setDetailStream(log_file);
+  }
+  bool valid = false;
+  try {
+    dual.operate();
+    valid = dual.validate();
+  } catch (...) {
+    std::cout.rdbuf(window);
+    throw;
+  }
+  std::cout.rdbuf(window);
+  log_file.close();
+  writeFaceMeshToDirectory(dual, dir);
+  QString msg = QString("Dual mesh written to %1/constant/polyMesh\n\n%2 cells, %3 faces, %4 points\n").arg(dir).arg(dual.numCells()).arg(dual.numFaces()).arg(dual.totalNumNodes());
+  msg += "open " + foamFileName(dir) + " in ParaView\n\n";
+  if (valid) {
+    msg += "validation passed (every cell closed, all volumes positive, the patches match the primal)";
+  } else {
+    msg += "VALIDATION FAILED -- the cells and faces concerned are listed in the report";
+  }
+  if (dual.numResidualFaces() > 0) {
+    msg += QString("\n\nWARNING: %1 faces whose sub-tet from the cell centroid is non-positive (sliver tetrahedra next to sharp edges; a quality warning, not a failure; listed in the report)").arg(dual.numResidualFaces());
+  }
+  msg += log_ok ? "\nthe report is in " + log_name : "\nWARNING: the report could not be written to " + log_name;
+  QApplication::restoreOverrideCursor();
+  if (valid) {
+    QMessageBox::information(NULL, "OpenFOAM export", msg);
+  } else {
+    QMessageBox::warning(NULL, "OpenFOAM export", msg);
+  }
+  QApplication::setOverrideCursor(QCursor(Qt::WaitCursor));
+}
+
+void FoamWriter::writeFaceMeshToDirectory(const FaceMesh &mesh, QString dir)
+{
+  QDir d1(dir);
+  if (!d1.exists()) {
+    EG_ERR_RETURN("output directory does not exist: " + dir);
+  }
+  if (!QDir(dir + "/constant").exists()) {
+    d1.mkdir("constant");
+  }
+  if (!QDir(dir + "/constant/polyMesh").exists()) {
+    QDir(dir + "/constant").mkdir("polyMesh");
+  }
+  m_Path = dir + "/constant/polyMesh/";
+  if (!QDir(m_Path).exists()) {
+    EG_ERR_RETURN("cannot create " + m_Path);
+  }
+  writePoints(mesh);
+  writeFaces(mesh);
+  writeOwner(mesh);
+  writeNeighbour(mesh);
+  writeBoundary(mesh);
+  touchFoamFile(dir);
+}
+
+QString FoamWriter::foamFileName(QString dir)
+{
+  QString name = QDir(dir).dirName();
+  if (name.isEmpty() || name == ".") {
+    name = "case";
+  }
+  return QDir(dir).absolutePath() + "/" + name + ".foam";
+}
+
+void FoamWriter::touchFoamFile(QString dir)
+{
+  QFile f(foamFileName(dir));
+  if (f.open(QIODevice::WriteOnly)) {
+    f.close();
   }
 }
 
@@ -477,6 +584,7 @@ void FoamWriter::writeMultipleVolumes()
         writeNeighbour(poly);
         writeBoundary(poly);
       }
+      touchFoamFile(file_name);
     } catch (Error err) {
       err.display();
     }
@@ -485,6 +593,25 @@ void FoamWriter::writeMultipleVolumes()
 
 void FoamWriter::operate()
 {
+  if (!m_NoDialog) {
+    // the one OpenFOAM export of the GUI: the mesh as it is, or its dual
+    QApplication::restoreOverrideCursor();
+    QMessageBox box(QMessageBox::Question, "OpenFOAM export",
+                    "Write the mesh as it is (primal), or its dual (every node becomes a polyhedron, prism columns are split per side at sharp edges and at borders of boundary codes)?");
+    QPushButton *primal = box.addButton("primal mesh", QMessageBox::AcceptRole);
+    QPushButton *dual   = box.addButton("dual mesh", QMessageBox::AcceptRole);
+    box.addButton(QMessageBox::Cancel);
+    box.setDefaultButton(primal);
+    box.exec();
+    QApplication::setOverrideCursor(QCursor(Qt::WaitCursor));
+    if (box.clickedButton() == dual) {
+      writeDual();
+      return;
+    }
+    if (box.clickedButton() != primal) {
+      return;
+    }
+  }
   if (mainWindow()->getAllVols().size() <= 1 || m_CreateCellZones) {
     writeSingleVolume();
   } else {

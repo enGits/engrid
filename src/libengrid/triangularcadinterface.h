@@ -49,7 +49,8 @@ protected: // attributes
   QVector<vtkIdType>        m_Nodes;
   QVector<vec3_t>           m_NodeNormals; ///< The surface normal at each node of m_BGrid
   QVector<Triangle>         m_Triangles;   ///< All triangles of m_BGrid. One for each triangle cell of m_BGrid.
-  QVector<double>           m_Radius;      ///< Surface radius for mesh resolution.
+  QVector<double>           m_CornerRadius; ///< radius of curvature per triangle corner (3 per cell of m_BGrid), for the mesh resolution
+  QVector<double>           m_FacetWidth;   ///< width of every triangle of m_BGrid
   QVector<QVector<int> >    m_N2N;
   double                    m_CritDistance;
   FaceFinder                m_FaceFinder;

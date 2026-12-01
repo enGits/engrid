@@ -41,6 +41,7 @@ class IOOperation;
 
 class IOOperation : public Operation
 {
+  EG_NOT_UNDOABLE   // a reader starts a new case (the history is cleared in readInputFileName), a writer leaves the grid alone
   
 private: // attributes
   

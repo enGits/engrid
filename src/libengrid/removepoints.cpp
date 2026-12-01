@@ -33,11 +33,13 @@ using namespace std;
 using namespace std;
 
 RemovePoints::RemovePoints() : SurfaceOperation() {
-  setQuickSave(true);
   getSet("surface meshing", "point removal threshold", 2, m_Threshold);
   m_ProtectFeatureEdges = false;
   m_PerformGeometricChecks = true;
   m_UpdatePSP = false;
+  m_SurfaceTolerance = 0.0; // off, unless the caller asks for it
+  m_NumInscribedRemoved = 0;
+  m_InscribedOnly = false;
 }
 
 void RemovePoints::markFeatureEdges()
@@ -104,16 +106,82 @@ bool RemovePoints::checkEdge(vtkIdType id_node1, vtkIdType id_node2)
   return false;
 }
 
+bool RemovePoints::isInscribedNode(vtkIdType id_node)
+{
+  if (m_SurfaceTolerance <= 0) {
+    return false;
+  }
+  EG_VTKDCN(vtkCharArray_t, node_type, m_Grid, "node_type");
+  EG_VTKDCC(vtkIntArray, cell_code, m_Grid, "cell_code");
+  if (node_type->GetValue(id_node) != EG_SIMPLE_VERTEX) {
+    return false;
+  }
+  if (m_Part.n2nGSize(id_node) != 3 || m_Part.n2cGSize(id_node) != 3) {
+    return false;
+  }
+  int bc = cell_code->GetValue(m_Part.n2cGG(id_node, 0));
+  for (int i = 1; i < 3; ++i) {
+    if (cell_code->GetValue(m_Part.n2cGG(id_node, i)) != bc) {
+      return false;
+    }
+  }
+  vec3_t x, a, b, c;
+  m_Grid->GetPoint(id_node, x.data());
+  m_Grid->GetPoint(m_Part.n2nGG(id_node, 0), a.data());
+  m_Grid->GetPoint(m_Part.n2nGG(id_node, 1), b.data());
+  m_Grid->GetPoint(m_Part.n2nGG(id_node, 2), c.data());
+  vec3_t u = b - a;
+  vec3_t v = c - a;
+  vec3_t n = u.cross(v);
+  double A = n.abs();
+  double L = max((a - b).abs(), max((b - c).abs(), (c - a).abs()));
+  if (A <= 0 || L <= 0) {
+    return false;
+  }
+  double h = fabs((x - a)*n)/A;
+  return h < m_SurfaceTolerance*L;
+}
+
+bool RemovePoints::isChordVertex(vtkIdType id_node)
+{
+  EG_VTKDCN(vtkCharArray_t, node_type, m_Grid, "node_type");
+  if (node_type->GetValue(id_node) != EG_BOUNDARY_EDGE_VERTEX) {
+    return false;
+  }
+  // the two neighbours along the line: the same definition as the node types (getEdgeType)
+  vtkIdType line_neigh[2];
+  int num_line_neigh = 0;
+  for (int i = 0; i < m_Part.n2nGSize(id_node); ++i) {
+    vtkIdType id_neigh = m_Part.n2nGG(id_node, i);
+    if (getEdgeType(id_node, id_neigh) == EG_BOUNDARY_EDGE_VERTEX) {
+      if (num_line_neigh == 2) {
+        return false;
+      }
+      line_neigh[num_line_neigh++] = id_neigh;
+    }
+  }
+  if (num_line_neigh != 2) {
+    return false;
+  }
+  // the chord: an edge between the two line neighbours inside one patch, closing a triangle with the node
+  if (!m_Part.hasNeighNode(line_neigh[0], line_neigh[1])) {
+    return false;
+  }
+  if (getEdgeType(line_neigh[0], line_neigh[1]) == EG_BOUNDARY_EDGE_VERTEX) {
+    return false;
+  }
+  return isCell(line_neigh[0], id_node, line_neigh[1]);
+}
+
 void RemovePoints::operate()
 {
   if (m_Fixed.size() != m_Grid->GetNumberOfPoints()) {
     m_Fixed.fill(false, m_Grid->GetNumberOfPoints());
   }
 
-  MeshPartition full_partition(m_Grid, true);
-  full_partition.setAllCells();
-
   int N1 = m_Grid->GetNumberOfPoints();
+  m_NumInscribedRemoved = 0;
+  m_NumChordRemoved = 0;
 
   QVector<vtkIdType> selected_cells;
   getSurfaceCells(m_BoundaryCodes, selected_cells, m_Grid);
@@ -121,8 +189,7 @@ void RemovePoints::operate()
   getNodesFromCells(selected_cells, selected_nodes, m_Grid);
 
   setAllSurfaceCells();
-  computeNormals();
-  updateNodeInfo();
+  updateNodeInfo();   // computes the node normals as well
 
   EG_VTKDCN(vtkCharArray_t, node_type, m_Grid, "node_type");
   EG_VTKDCC(vtkIntArray, cell_code, m_Grid, "cell_code");
@@ -153,14 +220,19 @@ void RemovePoints::operate()
       }
 
       if (!marked_nodes[id_node] && tri_only) {
+        bool inscribed = isInscribedNode(id_node);
+        bool chord = isChordVertex(id_node);
         for (int j = 0; j < m_Part.n2nGSize(id_node); ++j) {
           vtkIdType id_neigh = m_Part.n2nGG(id_node, j);
-          if (checkEdge(id_node, id_neigh)) {
+          if (inscribed || chord || (!m_InscribedOnly && checkEdge(id_node, id_neigh))) {
             QVector <vtkIdType> dead_cells;
             QVector <vtkIdType> mutated_cells;
             int l_num_newpoints = 0;
             int l_num_newcells = 0;
             if (isSnapPoint(id_node, id_neigh, dead_cells, mutated_cells, l_num_newpoints, l_num_newcells, marked_nodes)) {
+
+              if (inscribed) ++m_NumInscribedRemoved;
+              if (chord) ++m_NumChordRemoved;
 
               // add deadnode/snappoint pair
               deadnode_vector.push_back(id_node);
@@ -209,105 +281,65 @@ bool RemovePoints::checkForDestroyedVolumes(vtkIdType id_node1, vtkIdType id_nod
     EG_BUG;
   }
 
-  l2l_t  n2n   = getPartN2N();
-  g2l_t _nodes = getPartLocalNodes();
-  l2g_t nodes  = getPartNodes();
-
-  QVector<int> node1_neighbours = n2n[_nodes[id_node1]];
-  QVector<int> node2_neighbours = n2n[_nodes[id_node2]];
-  QVector<int> common_points;
-  qcontIntersection(node1_neighbours, node2_neighbours, common_points);
-  // set N_common_points
+  // the common neighbours of the two nodes
+  EgSmallVector<vtkIdType, 16> common_points;
+  for (int i = 0; i < m_Part.n2nGSize(id_node1); ++i) {
+    vtkIdType id_neigh = m_Part.n2nGG(id_node1, i);
+    if (m_Part.hasNeighNode(id_node2, id_neigh)) {
+      common_points.push_back(id_neigh);
+    }
+  }
   N_common_points = common_points.size();
 
   // TEST 0: TOPOLOGICAL: DeadNode, PSP and any common point must belong to a cell.
-  for(int i = 0; i < N_common_points; i++) {
-    int i_common_point_1 = common_points[i];
-    vtkIdType id_common_point_1 = nodes[i_common_point_1];
-    if(!isCell(id_node1, id_node2, id_common_point_1)) {
-      if(DebugLevel > 100) {
-        qDebug() << "test 0 failed";
-        qDebug() << "id_node1, id_node2, id_common_point_1=" << id_node1 << id_node2 << id_common_point_1;
-      }
+  for (int i = 0; i < N_common_points; i++) {
+    vtkIdType id_common_point_1 = common_points[i];
+    if (!isCell(id_node1, id_node2, id_common_point_1)) {
       return true;
     }
     // TEST 1: TOPOLOGICAL: Moving DeadNode to PSP must not lay any cell on another cell.
     //                      => For any pair of common points (cp1,cp2), (cp1,cp2,DeadNode)+(cp1,cp2,PSP)
     //                         must not be cells at the same time!
-    for(int j = i + 1; j < common_points.size(); j++) {
-      int i_common_point_2 = common_points[j];
-      vtkIdType id_common_point_2 = nodes[i_common_point_2];
-      if(isCell(id_common_point_1, id_common_point_2, id_node1) && isCell(id_common_point_1, id_common_point_2, id_node2)) {
-        if(DebugLevel > 100) {
-          qDebug() << "test 1 failed";
-          qDebug() << "id_common_point_1, id_common_point_2, id_node1=" << id_common_point_1 << id_common_point_2 << id_node1;
-          qDebug() << "id_common_point_1, id_common_point_2, id_node2=" << id_common_point_1 << id_common_point_2 << id_node2;
-        }
+    for (int j = i + 1; j < N_common_points; j++) {
+      vtkIdType id_common_point_2 = common_points[j];
+      if (isCell(id_common_point_1, id_common_point_2, id_node1) && isCell(id_common_point_1, id_common_point_2, id_node2)) {
         return true;
       }
     }
   }
 
-  QSet<vtkIdType> all_faces;
-  for (int i = 0; i < m_Part.n2nGSize(id_node1); ++i) {
-    for (int j = 0; j < m_Part.n2cGSize(m_Part.n2nGG(id_node1, i)); ++j) {
-      all_faces.insert(m_Part.n2cGG(m_Part.n2nGG(id_node1, i), j));
-    }
-  }
-  for (int i = 0; i < m_Part.n2nGSize(id_node2); ++i) {
-    for (int j = 0; j < m_Part.n2cGSize(m_Part.n2nGG(id_node2, i)); ++j) {
-      all_faces.insert(m_Part.n2cGG(m_Part.n2nGG(id_node2, i), j));
-    }
-  }
-  QSet<vtkIdType> near_faces;
-  for (int i = 0; i < m_Part.n2cGSize(id_node1); ++i) {
-    near_faces.insert(m_Part.n2cGG(id_node1, i));
-  }
-  for (int i = 0; i < m_Part.n2cGSize(id_node2); ++i) {
-    near_faces.insert(m_Part.n2cGG(id_node2, i));
-  }
-  QSet<vtkIdType> far_faces = all_faces - near_faces;
+  // Would the collapse close a tetrahedron? The "far faces" are the cells around the neighbours of
+  // either node which do not touch the two nodes themselves; if every point of every far face is a
+  // neighbour of one of the two nodes, the region is a tetrahedron and the collapse is refused.
   bool tetra = true;
-  foreach (vtkIdType id_cell, far_faces) {
-    EG_GET_CELL(id_cell, m_Grid);
-    for (int i = 0; i < num_pts; ++i) {
-      if (!m_Part.hasNeighNode(pts[i], id_node1) && !m_Part.hasNeighNode(pts[i], id_node2)) {
-        tetra = false;
-        break;
+  for (int side = 0; side < 2 && tetra; ++side) {
+    vtkIdType id_node = (side == 0) ? id_node1 : id_node2;
+    for (int i = 0; i < m_Part.n2nGSize(id_node) && tetra; ++i) {
+      vtkIdType id_neigh = m_Part.n2nGG(id_node, i);
+      for (int j = 0; j < m_Part.n2cGSize(id_neigh) && tetra; ++j) {
+        vtkIdType id_cell = m_Part.n2cGG(id_neigh, j);
+        EG_GET_CELL(id_cell, m_Grid);
+        bool near_face = false;
+        for (int k = 0; k < num_pts; ++k) {
+          if (pts[k] == id_node1 || pts[k] == id_node2) {
+            near_face = true;
+            break;
+          }
+        }
+        if (!near_face) {
+          for (int k = 0; k < num_pts; ++k) {
+            if (!m_Part.hasNeighNode(pts[k], id_node1) && !m_Part.hasNeighNode(pts[k], id_node2)) {
+              tetra = false;
+              break;
+            }
+          }
+        }
       }
-    }
-    if (!tetra) {
-      break;
     }
   }
   if (tetra) {
     return true;
   }
-
-
-
-  //FIX THIS!!!!
-  /*
-  // check if DeadNode, PSP and common points form a tetrahedron.
-  if ( n2n[_nodes[intersection1]].contains( _nodes[intersection2] ) ) { //if there's an edge between intersection1 and intersection2
-    //check if (node1,intersection1,intersection2) and (node2,intersection1,intersection2) are defined as cells!
-    QVector<int> S1 = n2c[_nodes[intersection1]];
-    QVector<int> S2 = n2c[_nodes[intersection2]];
-    QVector<int> Si;
-    qcontIntersection( S1, S2, Si );
-    int counter = 0;
-    foreach( int i_cell, Si ) {
-      vtkIdType num_pts, *pts;
-      m_Grid->GetCellPoints( cells[i_cell], num_pts, pts );
-      for ( int i = 0; i < num_pts; ++i ) {
-        if ( pts[i] == id_node1 || pts[i] == id_node2 ) counter++;
-      }
-    }
-    if ( counter >= 2 ) {
-      IsTetra = true;
-    }
-  }
-*/
   return false;
 }
 
@@ -538,16 +570,11 @@ bool RemovePoints::isSnapPoint(vtkIdType id_node1, vtkIdType id_node2,
     return false;
   }
 
-  // TEST 2: TOPOLOGICAL: do not cut off feature corners
-  {
-    QSet<vtkIdType> common_nodes, n2n2;
-    m_Part.getGlobalN2N(id_node1, common_nodes);
-    m_Part.getGlobalN2N(id_node2, n2n2);
-    common_nodes.intersect(n2n2);
-    foreach (vtkIdType id_neigh, common_nodes) {
-      if (node_type->GetValue(id_neigh) == EG_FEATURE_CORNER_VERTEX) {
-        return false;
-      }
+  // TEST 2: TOPOLOGICAL: do not cut off feature corners (a common neighbour which is a corner)
+  for (int i = 0; i < m_Part.n2nGSize(id_node1); ++i) {
+    vtkIdType id_neigh = m_Part.n2nGG(id_node1, i);
+    if (node_type->GetValue(id_neigh) == EG_FEATURE_CORNER_VERTEX && m_Part.hasNeighNode(id_node2, id_neigh)) {
+      return false;
     }
   }
 
@@ -555,11 +582,6 @@ bool RemovePoints::isSnapPoint(vtkIdType id_node1, vtkIdType id_node2,
   int num_common_points = 0;
   if (checkForDestroyedVolumes(id_node1, id_node2, num_common_points)) {
     return false;
-  }
-
-  // TEST 4: normal irregularity
-  if (normalIrregularity(id_node1) > normalIrregularity(id_node2)) {
-    //return false;
   }
 
   //count number of points and cells to remove + analyse cell transformations
@@ -670,13 +692,16 @@ bool RemovePoints::deleteSetOfPoints(const QVector<vtkIdType>& deadnode_vector,
     glob2dead[id_node] = i_deadnodes;
   }
   vtkIdType dst_id_node = 0;
+  EG_VTKSP(vtkIdList, src_node_ids);
+  EG_VTKSP(vtkIdList, dst_node_ids);
   for(vtkIdType src_id_node = 0; src_id_node < num_points; ++src_id_node) { //loop through src points
     OffSet[src_id_node] = src_id_node - dst_id_node;
     if(!is_deadnode[src_id_node]) {  //if the node isn't dead, copy it
       vec3_t x;
       m_Grid->GetPoints()->GetPoint(src_id_node, x.data());
       dst->GetPoints()->SetPoint(dst_id_node, x.data());
-      copyNodeData(m_Grid, src_id_node, dst, dst_id_node);
+      src_node_ids->InsertNextId(src_id_node);
+      dst_node_ids->InsertNextId(dst_id_node);
       dst_id_node++;
     } else {
       if(DebugLevel > 0) {
@@ -685,7 +710,11 @@ bool RemovePoints::deleteSetOfPoints(const QVector<vtkIdType>& deadnode_vector,
     }
   }
 
+  copyNodeData(m_Grid, src_node_ids, dst, dst_node_ids);
+
   //Copy undead cells
+  EG_VTKSP(vtkIdList, src_cell_ids);
+  EG_VTKSP(vtkIdList, dst_cell_ids);
 
   // Fill is_deadcell
   QVector<bool> is_deadcell(m_Grid->GetNumberOfCells(), false);
@@ -708,7 +737,7 @@ bool RemovePoints::deleteSetOfPoints(const QVector<vtkIdType>& deadnode_vector,
     if(!is_deadcell[id_cell]) {  //if the cell isn't dead
       EG_GET_CELL(id_cell, m_Grid);
       vtkIdType dst_num_pts = num_pts;
-      QVector<vtkIdType> dst_pts(dst_num_pts);
+      EgSmallVector<vtkIdType, 32> dst_pts(dst_num_pts);
 
       if(is_mutatedcell[id_cell]) {  //mutated cell
         if(dst_num_pts != 3) {
@@ -781,9 +810,11 @@ bool RemovePoints::deleteSetOfPoints(const QVector<vtkIdType>& deadnode_vector,
       // copy the cell
       //\todo adapt type_cell in the case of mutilated cells!
       vtkIdType id_new_cell = dst->InsertNextCell(type_cell, dst_num_pts, dst_pts.data());
-      copyCellData(m_Grid, id_cell, dst, id_new_cell);
+      src_cell_ids->InsertNextId(id_cell);
+      dst_cell_ids->InsertNextId(id_new_cell);
     } //end of undead cell processing
   } //end of loop through src cells
+  copyCellData(m_Grid, src_cell_ids, dst, dst_cell_ids);
 
   // update m_Grid
   makeCopy(dst, m_Grid);

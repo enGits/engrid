@@ -38,12 +38,16 @@ SwapTriangles::SwapTriangles() : SurfaceOperation()
   m_SmallAreaRatio = 1e-3;
   m_Verbose = false;
   m_DelaunayThreshold = 1.0;
+  m_SurfaceTolerance = 0.0; // off, unless the caller asks for it
+  m_SurfaceHysteresis = 1.5;
+  m_NumSurfaceSwaps = 0;
+  m_NumSurfaceKeeps = 0;
   getSet("surface meshing", "small area ratio for edge-swapping", 1e-3, m_SmallAreaRatio);
   getSet("surface meshing", "surface error threshold", 0.05, m_SurfErrorThreshold);
   m_SurfErrorThreshold = deg2rad(m_SurfErrorThreshold);
 }
 
-bool SwapTriangles::testOrientation(stencil_t S)
+bool SwapTriangles::testOrientation(const stencil_t &S)
 {
   // old triangles
   vec3_t n1_old = triNormal(m_Grid, S.id_node[0], S.p1, S.p2);
@@ -93,18 +97,81 @@ bool SwapTriangles::testOrientation(stencil_t S)
   return swap_ok;
 }
 
+SwapTriangles::surface_vote_t SwapTriangles::surfaceVote(const vec3_t *x, int bc)
+{
+  if (m_SurfaceTolerance <= 0) {
+    return SurfaceNeutral;
+  }
+  vec3_t xm_old = 0.5*(x[1] + x[3]);
+  vec3_t xm_new = 0.5*(x[0] + x[2]);
+  double L_old = (x[1] - x[3]).abs();
+  double L_new = (x[0] - x[2]).abs();
+  if (L_old <= 0 || L_new <= 0) {
+    return SurfaceNeutral;
+  }
+  //
+  // The nodes are on the geometry, hence the two diagonals can only differ in their distance to
+  // it by as much as the stencil is warped. A flat stencil needs no geometry query at all.
+  //
+  vec3_t n = triNormal(x[0], x[1], x[3]) + triNormal(x[1], x[2], x[3]);
+  n.normalise();
+  if (!checkVector(n)) {
+    return SurfaceNeutral;
+  }
+  double warp = fabs((xm_old - xm_new)*n)/min(L_old, L_new);
+  if (warp < 0.25*m_SurfaceTolerance) {
+    return SurfaceNeutral;
+  }
+  CadInterface* cad_interface = GuiMainWindow::pointer()->getCadInterface(bc, true);
+  if (!cad_interface) {
+    return SurfaceNeutral;
+  }
+  double d_old = (xm_old - cad_interface->snap(xm_old, false)).abs()/L_old;
+  double d_new = (xm_new - cad_interface->snap(xm_new, false)).abs()/L_new;
+  if (max(d_old, d_new) < m_SurfaceTolerance) {
+    return SurfaceNeutral;
+  }
+  if (m_SurfaceHysteresis*d_new < d_old) {
+    return SurfaceSwap;
+  }
+  if (m_SurfaceHysteresis*d_old < d_new) {
+    return SurfaceKeep;
+  }
+  return SurfaceNeutral;
+}
+
+bool SwapTriangles::testSurfaceOrientation(const vec3_t *x, int bc)
+{
+  CadInterface* cad_interface = GuiMainWindow::pointer()->getCadInterface(bc, true);
+  if (!cad_interface) {
+    return false;
+  }
+  static const double f13 = 1.0/3.0;
+  // the two triangles after the swap, with the node order used in swap()
+  vec3_t xt[2][3] = {{x[1], x[2], x[0]}, {x[2], x[3], x[0]}};
+  vec3_t n[2];
+  for (int i = 0; i < 2; ++i) {
+    n[i] = triNormal(xt[i][0], xt[i][1], xt[i][2]);
+    n[i].normalise();
+    if (!checkVector(n[i])) {
+      return false;
+    }
+    cad_interface->snap(f13*(xt[i][0] + xt[i][1] + xt[i][2]), false);
+    if (n[i]*cad_interface->getLastNormal() <= 0) {
+      return false;
+    }
+  }
+  // next to a thin part the closest face can belong to the other side of it and agree by accident;
+  // two triangles which share an edge on the surface never face away from each other
+  if (n[0]*n[1] <= 0) {
+    return false;
+  }
+  return true;
+}
+
 bool SwapTriangles::isEdge(vtkIdType id_node1, vtkIdType id_node2)
 {
-  l2g_t  nodes = getPartNodes();
-  g2l_t _nodes = getPartLocalNodes();
-  l2l_t  n2n   = getPartN2N();
-
-  bool ret = false;
-  foreach(int i_node, n2n[_nodes[id_node1]]) {
-    vtkIdType id_node = nodes[i_node];
-    if( id_node == id_node2 ) ret = true;
-  }
-  return(ret);
+  return m_Part.hasNeighNode(id_node1, id_node2);
 }
 
 double SwapTriangles::computeSurfaceDistance(vec3_t x1, vec3_t x2, vec3_t x3, CadInterface *cad_interface)
@@ -151,7 +218,7 @@ vtkIdType SwapTriangles::neighbourNode(vtkIdType id_node0, vtkIdType id_node1, v
   return -1;
 }
 
-bool SwapTriangles::swapDueToSurfaceNoise(stencil_t S)
+bool SwapTriangles::swapDueToSurfaceNoise(const stencil_t &S)
 {
   vtkIdType p1  = S.id_node[0];
   vtkIdType p2  = S.p1;
@@ -234,7 +301,7 @@ bool SwapTriangles::swapDueToSurfaceNoise(stencil_t S)
   return false;
 }
 
-void SwapTriangles::computeSurfaceErrors(const QVector<vec3_t> &x, int bc, double &err1, double &err2)
+void SwapTriangles::computeSurfaceErrors(const vec3_t *x, int bc, double &err1, double &err2)
 {
   using namespace GeometryTools;
   err1 = 0;
@@ -264,24 +331,41 @@ void SwapTriangles::computeSurfaceErrors(const QVector<vec3_t> &x, int bc, doubl
 int SwapTriangles::swap()
 {
   int N_swaps = 0;
-  setAllSurfaceCells();
+  // the partition is set up once per loop in operate() and kept in step with every swap
   //computeAverageSurfaceError();
   EG_VTKDCC(vtkIntArray, cell_code, m_Grid, "cell_code");
   EG_VTKDCN(vtkCharArray_t, node_type, m_Grid, "node_type");
   QVector<bool> marked(m_Grid->GetNumberOfCells(), false);
+  //
+  // A cell's decision depends on its three stencils (four nodes each, the cells across its edges, the
+  // edge between the opposite nodes) and on the marks of this pass. Only a swap changes any of that, and
+  // a swap marks every cell around its four nodes. So a cell which was decided in the previous pass
+  // without a mark in its way and was not marked afterwards decides the same way again and is skipped.
+  //
+  QVector<bool> retest_now = m_Retest;
+  if (retest_now.size() != m_Grid->GetNumberOfCells()) {
+    retest_now.fill(true, m_Grid->GetNumberOfCells());
+  }
+  m_Retest.fill(false, m_Grid->GetNumberOfCells());
+  auto mark = [&](vtkIdType id) { marked[id] = true; m_Retest[id] = true; };
   for (int i = 0; i < m_Part.getNumberOfCells(); ++i) {
     vtkIdType id_cell = m_Part.globalCell(i);
     if (!m_BoundaryCodes.contains(cell_code->GetValue(id_cell)) && m_Grid->GetCellType(id_cell) == VTK_TRIANGLE) { //if it is a selected triangle
-      if (!marked[id_cell] && !m_Swapped[id_cell]) {
+      if (!marked[id_cell] && !m_Swapped[id_cell] && retest_now[id_cell]) {
+        EG_GET_CELL(id_cell, m_Grid);
         for (int j = 0; j < 3; ++j) {
           bool swap = false;
-          stencil_t S = getStencil(id_cell, j);
+          bool surface_swap = false;
+          stencil_t S = getStencil(id_cell, pts[j], pts[(j + 1) % num_pts]);
           if(S.id_cell.size() == 2 && S.sameBC) {
             if (S.type_cell[1] == VTK_TRIANGLE) {
               if(!isEdge(S.id_node[0], S.id_node[1]) ) {
+                if (marked[S.id_cell[1]]) {
+                  m_Retest[id_cell] = true;   // held back by a neighbour that changed in this pass: look again in the next one
+                }
                 //if (!marked[S.id_cell[1]] && !m_Swapped[S.id_cell[1]] && (!isFeatureNode(S.id_node[0]) || !isFeatureNode(S.id_node[1]))) {
                 if (!marked[S.id_cell[1]] && !m_Swapped[S.id_cell[1]] && (!isFeatureNode(S.p1) || !isFeatureNode(S.p2))) {
-                  QVector<vec3_t> x3(4);
+                  vec3_t x3[4];
                   vec2_t x[4];
 
                   m_Grid->GetPoint(S.id_node[0], x3[0].data());
@@ -302,7 +386,24 @@ int SwapTriangles::swap()
                     }
                   }
 
-                  if (GeometryTools::angle(n1, n2) < m_FeatureAngle) {
+                  //
+                  // The surface decides first: wherever one diagonal is off the geometry and the other one
+                  // clearly closer to it, the closer one wins -- also across a fold of the mesh, because an
+                  // edge which lies along a crease of the geometry has no distance to it and is never given up.
+                  // Delaunay only decides where the surface has no preference; it does not see the third
+                  // dimension. Around a conical tip it would reduce the valence until the tip is a three-sided
+                  // pyramid, whereas here the tolerance limits the angle an edge may span around the tip.
+                  //
+                  surface_vote_t vote = surfaceVote(x3, cell_code->GetValue(id_cell));
+                  if (vote == SurfaceSwap) {
+                    swap = true;
+                    surface_swap = true;
+                  } else if (vote == SurfaceKeep) {
+                    swap = false;
+                    ++m_NumSurfaceKeeps;
+                  }
+
+                  if (vote == SurfaceNeutral && GeometryTools::angle(n1, n2) < m_FeatureAngle) {
 
                     // Delaunay
                     if (!swap) {
@@ -347,24 +448,33 @@ int SwapTriangles::swap()
           } //end of S valid
 
           if (swap) {
-            if (testOrientation(S)) {
-              marked[S.id_cell[0]] = true;
-              marked[S.id_cell[1]] = true;
+            bool swap_ok;
+            if (surface_swap) {
+              // the old triangles may be the damaged ones, so only the result is tested -- against the geometry
+              vec3_t x3[4];
+              m_Grid->GetPoint(S.id_node[0], x3[0].data());
+              m_Grid->GetPoint(S.p1,         x3[1].data());
+              m_Grid->GetPoint(S.id_node[1], x3[2].data());
+              m_Grid->GetPoint(S.p2,         x3[3].data());
+              swap_ok = testSurfaceOrientation(x3, cell_code->GetValue(id_cell));
+            } else {
+              swap_ok = testOrientation(S);
+            }
+            if (swap_ok) {
+              if (surface_swap) ++m_NumSurfaceSwaps;
+              mark(S.id_cell[0]);
+              mark(S.id_cell[1]);
               for (int k = 0; k < m_Part.n2cGSize(S.id_node[0]); ++k) {
-                vtkIdType id_neigh = m_Part.n2cGG(S.id_node[0], k);
-                marked[id_neigh] = true;
+                mark(m_Part.n2cGG(S.id_node[0], k));
               }
               for (int k = 0; k < m_Part.n2cGSize(S.id_node[1]); ++k) {
-                vtkIdType id_neigh = m_Part.n2cGG(S.id_node[1], k);
-                marked[id_neigh] = true;
+                mark(m_Part.n2cGG(S.id_node[1], k));
               }
               for (int k = 0; k < m_Part.n2cGSize(S.p1); ++k) {
-                vtkIdType id_neigh = m_Part.n2cGG(S.p1, k);
-                marked[id_neigh] = true;
+                mark(m_Part.n2cGG(S.p1, k));
               }
               for (int k = 0; k < m_Part.n2cGSize(S.p2); ++k) {
-                vtkIdType id_neigh = m_Part.n2cGG(S.p2, k);
-                marked[id_neigh] = true;
+                mark(m_Part.n2cGG(S.p2, k));
               }
               vtkIdType new_pts1[3], new_pts2[3];
               new_pts1[0] = S.p1;
@@ -382,6 +492,7 @@ int SwapTriangles::swap()
               old_pts2[2] = S.p1;
               m_Grid->ReplaceCell(S.id_cell[0], 3, new_pts1);
               m_Grid->ReplaceCell(S.id_cell[1], 3, new_pts2);
+              m_Part.updateSwappedEdge(S.id_node[0], S.id_node[1], S.p1, S.p2, S.id_cell[0], S.id_cell[1]);
               m_Swapped[S.id_cell[0]] = true;
               m_Swapped[S.id_cell[1]] = true;
               ++N_swaps;
@@ -441,10 +552,14 @@ void SwapTriangles::operate()
   long int N_last_swaps = 100000001;
   int loop = 1;
   m_NumSwaps = 0;
+  m_NumSurfaceSwaps = 0;
+  m_NumSurfaceKeeps = 0;
   while ((N_swaps > 0) && (loop <= m_MaxNumLoops) && (N_swaps < N_last_swaps)) {
     N_last_swaps = N_swaps;
     if (m_Verbose) cout << "  loop " << loop << "/" << m_MaxNumLoops << endl;
     m_Swapped.fill(false, m_Grid->GetNumberOfCells());
+    m_Retest.fill(true, m_Grid->GetNumberOfCells());   // the first pass of a loop looks at every cell
+    setAllSurfaceCells();                              // the tables of this partition follow every swap (updateSwappedEdge)
     N_swaps = 0;
     int N;
     int sub_loop = 0;
@@ -456,6 +571,9 @@ void SwapTriangles::operate()
       N_swaps += N;
     } while (N > 0);
     ++loop;
+  }
+  if (m_NumSurfaceSwaps > 0 || m_NumSurfaceKeeps > 0) {
+    cout << "  edge swapping: " << m_NumSurfaceSwaps << " swaps onto the surface, " << m_NumSurfaceKeeps << " edges held on it (counted per sweep)" << endl;
   }
 }
 

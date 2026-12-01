@@ -40,7 +40,7 @@ QList<BoundaryCondition> DrNumWriter::getBcsOfType(QString type)
       bcs_of_type << bc;
     }
   }
-  qSort(bcs_of_type);
+  std::sort(bcs_of_type.begin(), bcs_of_type.end());
   return bcs_of_type;
 }
 
@@ -49,7 +49,14 @@ void DrNumWriter::readSettings()
   QString buffer = GuiMainWindow::pointer()->getXmlSection("engrid/surface/settings");
   if(!buffer.isEmpty()) {
     QTextStream in(&buffer, QIODevice::ReadOnly);
-    in >> m_MaximalEdgeLength;
+    // settings format v2 (2026) has a leading "v2" token
+    QString first_token;
+    in >> first_token;
+    if (first_token == "v2") {
+      in >> m_MaximalEdgeLength;
+    } else {
+      m_MaximalEdgeLength = first_token.toDouble();
+    }
     in >> m_MinimalEdgeLength;
     in >> m_GrowthFactor;
   }
@@ -60,7 +67,7 @@ double DrNumWriter::edgeLength(QString bc_name)
   QString rules_txt = GuiMainWindow::pointer()->getXmlSection("engrid/surface/rules");
   rules_txt = rules_txt.replace("\n", " ");
   rules_txt = rules_txt.trimmed();
-  QStringList rules = rules_txt.split(";", QString::SkipEmptyParts);
+  QStringList rules = rules_txt.split(";", Qt::SkipEmptyParts);
   double h_min = EG_LARGE_REAL;
   foreach (QString rule, rules) {
     QStringList parts = rule.split("=");
@@ -129,7 +136,7 @@ void DrNumWriter::prepareLevelSets(QList<BoundaryCondition> bcs, double distance
     info_file.open(QIODevice::WriteOnly);
     QTextStream info(&info_file);
     PhysicalBoundaryCondition pbc = GuiMainWindow::pointer()->getPhysicalBoundaryCondition(bc.getType());
-    int max_size = 6;
+    qsizetype max_size = 6;
     for (int i = 0; i < pbc.getNumVars(); ++i) {
       max_size = max(max_size, pbc.getVarName(i).size());
     }
@@ -160,7 +167,7 @@ void DrNumWriter::prepareWallLevelSets(QList<BoundaryCondition> bcs)
     info_file.open(QIODevice::WriteOnly);
     QTextStream info(&info_file);
     PhysicalBoundaryCondition pbc = GuiMainWindow::pointer()->getPhysicalBoundaryCondition(bc.getType());
-    int max_size = 4;
+    qsizetype max_size = 4;
     for (int i = 0; i < pbc.getNumVars(); ++i) {
       max_size = max(max_size, pbc.getVarName(i).size());
     }

@@ -20,9 +20,11 @@
 // ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 
 #include "cgaltricadinterface.h"
+#include "guimainwindow.h"
 #include "meshpartition.h"
 
 #include <CGAL/exceptions.h>
+#include <variant>
 
 CgalTriCadInterface::CgalTriCadInterface(vtkUnstructuredGrid *grid)
 {
@@ -30,12 +32,7 @@ CgalTriCadInterface::CgalTriCadInterface(vtkUnstructuredGrid *grid)
   makeCopy(grid, m_BGrid);
   m_BPart.setGrid(m_BGrid, true);
 
-  double feature_angle;
-
-  //EG_STOPDATE("2015-06-01");
-  //getXmlSetting("engrid/surface/settings", "feature_angle", feature_angle);
-  getSet("surface meshing", "feature angle", 20, feature_angle);
-  feature_angle = GeometryTools::deg2rad(feature_angle);
+  double feature_angle = GeometryTools::deg2rad(GuiMainWindow::pointer()->featureAngle());   // the case's angle
 
   // build triangle tree
   {
@@ -62,7 +59,10 @@ CgalTriCadInterface::CgalTriCadInterface(vtkUnstructuredGrid *grid)
   // build edge tree
   {
     m_Segments.clear();
+    m_LineSegments.clear();
+    m_LineTrees.clear();
     QList<Segment> segs;
+    QMap<QPair<int,int>, QList<Segment> > line_segs;
     EG_VTKDCC(vtkIntArray, cell_code, m_BGrid, "cell_code");
     EG_FORALL_NODES(id_node1, m_BGrid) {
       for (int i = 0; i < m_BPart.n2nGSize(id_node1); ++i) {
@@ -86,16 +86,32 @@ CgalTriCadInterface::CgalTriCadInterface(vtkUnstructuredGrid *grid)
               vec3_t x1, x2;
               m_BGrid->GetPoint(id_node1, x1.data());
               m_BGrid->GetPoint(id_node2, x2.data());
-              segs.append(Segment(Point(x1[0], x1[1], x1[2]), Point(x2[0], x2[1], x2[2])));
+              Segment seg(Point(x1[0], x1[1], x1[2]), Point(x2[0], x2[1], x2[2]));
+              segs.append(seg);
+              int bc1 = cell_code->GetValue(id_face[0]);
+              int bc2 = cell_code->GetValue(id_face[1]);
+              line_segs[qMakePair(min(bc1, bc2), max(bc1, bc2))].append(seg);
             }
           }
         }
       }
     }
     m_Segments.resize(segs.size());
-    qCopy(segs.begin(), segs.end(), m_Segments.begin());
+    std::copy(segs.begin(), segs.end(), m_Segments.begin());
     m_SegmentTree.rebuild(m_Segments.begin(), m_Segments.end());
     m_SegmentTree.accelerate_distance_queries();
+    //
+    // one tree per feature line, so that a node can be snapped back onto its own line
+    //
+    for (auto i = line_segs.begin(); i != line_segs.end(); ++i) {
+      QSharedPointer<QVector<Segment> > seg_vector(new QVector<Segment>(i.value().size()));
+      std::copy(i.value().begin(), i.value().end(), seg_vector->begin());
+      QSharedPointer<SegmentTree> tree(new SegmentTree());
+      tree->rebuild(seg_vector->begin(), seg_vector->end());
+      tree->accelerate_distance_queries();
+      m_LineSegments[i.key()] = seg_vector;
+      m_LineTrees[i.key()]    = tree;
+    }
   }
 
   setName("CgalTriCadInterface");
@@ -105,69 +121,25 @@ CgalTriCadInterface::CgalTriCadInterface(vtkUnstructuredGrid *grid)
 
 void CgalTriCadInterface::computeSurfaceCurvature()
 {
-  QVector<double> node_radius(m_BGrid->GetNumberOfPoints(), EG_LARGE_REAL);
-  for (vtkIdType id_node = 0; id_node < m_BGrid->GetNumberOfPoints(); ++id_node) {
-    vec3_t x1;
-    m_BGrid->GetPoint(id_node, x1.data());
-    vec3_t n1 = m_BPart.globalNormal(id_node);
-    for (int i = 0; i < m_BPart.n2nGSize(id_node); ++i) {
-      vtkIdType id_neigh = m_BPart.n2nGG(id_node, i);
-      vec3_t n2 = m_BPart.globalNormal(id_neigh);
-      double scal_prod = max(-1.0, min(1.0, n1*n2));
-      double alpha = max(1e-3, acos(scal_prod));
-      if (alpha > 1e-3) {
-        vec3_t x2;
-        m_BGrid->GetPoint(id_neigh, x2.data());
-        double a = (x1 - x2).abs();
-        node_radius[id_node] = min(node_radius[id_node], a/alpha);
-      }
-    }
-  }
+  double feature_angle = GeometryTools::deg2rad(GuiMainWindow::pointer()->featureAngle());   // the case's angle
+  computeFacetCurvature(m_BGrid, m_BPart, feature_angle, m_CornerRadius, m_FacetWidth);
+}
 
-  // compute weighted (distance) average of radii
-  QVector<double> R_new(m_BGrid->GetNumberOfPoints(), 1e99);
-  for (vtkIdType id_node = 0; id_node < m_BGrid->GetNumberOfPoints(); ++id_node) {
-    vec3_t x1;
-    m_BGrid->GetPoint(id_node, x1.data());
-    int N = m_BPart.n2nGSize(id_node);
-    QVector<double> L(N);
-    QVector<double> R(N, -1);
-    double Lmax = 0;
-    bool average = false;
-    for (int i = 0; i < N; ++i) {
-      vtkIdType id_neigh = m_BPart.n2nGG(id_node, i);
-      vec3_t x2;
-      m_BGrid->GetPoint(id_neigh, x2.data());
-      L[i] = (x2 - x1).abs();
-      if (node_radius[id_neigh] < 1e90 && L[i] > 0) {
-        R[i] = node_radius[id_neigh];
-        Lmax = max(Lmax, L[i]);
-        average = true;
-      }
-    }
-    if (average) {
-      R_new[id_node] = 0;
-      double total_weight = 0;
-      for (int i = 0; i < N; ++i) {
-        if (R[i] > 0) {
-          R_new[id_node] += Lmax/L[i] * R[i];
-          total_weight += Lmax/L[i];
-          //R_new[id_node] += R[i];
-          //total_weight += 1.0;
-        }
-      }
-      R_new[id_node] /= total_weight;
-    }
+void CgalTriCadInterface::setLastRadius(vtkIdType id_face, vec3_t x)
+{
+  EG_GET_CELL(id_face, m_BGrid);
+  m_LastFacetWidth = m_FacetWidth[id_face];
+  if (num_pts != 3) {
+    m_LastRadius = min(m_CornerRadius[3*id_face], min(m_CornerRadius[3*id_face + 1], m_CornerRadius[3*id_face + 2]));
+    return;
   }
-  node_radius = R_new;
-
-  m_Radius.fill(0, m_BGrid->GetNumberOfCells());
-  EG_FORALL_CELLS(id_cell, m_BGrid) {
-    EG_GET_CELL(id_cell, m_BGrid);
-    for (int i = 0; i < num_pts; ++i) {
-      m_Radius[id_cell] = max(m_Radius[id_cell], node_radius[pts[i]]);
-    }
-  }
+  vec3_t a, b, c;
+  m_BGrid->GetPoint(pts[0], a.data());
+  m_BGrid->GetPoint(pts[1], b.data());
+  m_BGrid->GetPoint(pts[2], c.data());
+  double w[3];
+  barycentricWeights(a, b, c, x, w);
+  m_LastRadius = interpolateRadius(&m_CornerRadius[3*id_face], w);
 }
 
 CgalTriCadInterface::Ray CgalTriCadInterface::createRay(vec3_t x1, vec3_t v)
@@ -185,13 +157,13 @@ vec3_t CgalTriCadInterface::snap(vec3_t x, bool)
     Point p(x[0], x[1], x[2]);
     TrianglePointAndPrimitiveId result = m_TriangleTree.closest_point_and_primitive(p);
     Point cp = result.first;
-    Triangle* T = result.second;
+    TriangleIterator T = result.second;
     int id = (T - m_Triangles.begin());
     vtkIdType id_face = m_Tri2Grid[id];
     m_LastNormal = GeometryTools::cellNormal(m_BGrid, id_face);
     m_LastNormal.normalise();
-    m_LastRadius = m_Radius[id_face];
     x_snap = vec3_t(cp[0], cp[1], cp[2]);
+    setLastRadius(id_face, x_snap);
   } catch (CGAL::Failure_exception) {
     x_snap = x;
   }
@@ -215,15 +187,15 @@ vec3_t CgalTriCadInterface::snapWithNormal(vec3_t x, vec3_t n_surf, bool correct
         vec3_t n = GeometryTools::cellNormal(m_BGrid, id_face);
         n.normalise();
         if (n*n_surf > 0) {
-          if (i->first.type() == typeid(Point)) {
-            Point p = boost::get<Point>(i->first);
+          if (std::holds_alternative<Point>(i->first)) {
+            Point p = std::get<Point>(i->first);
             vec3_t xs(p[0], p[1], p[2]);
             double dist = (x - xs).abs();
             if (dist < dist_min) {
               dist_min = dist;
               x_snap = xs;
               m_LastNormal = n;
-              m_LastRadius = m_Radius[id_face];
+              setLastRadius(id_face, xs);
             }
           }
         }
@@ -240,9 +212,17 @@ vec3_t CgalTriCadInterface::snapNode(vtkIdType id_node, vec3_t x, bool correct_c
   vec3_t x_snap = x;
   try {
     x_snap = snap(x, correct_curvature);
-    vec3_t n_node = m_FPart.globalNormal(id_node);
+    vec3_t n_node = fpart().globalNormal(id_node);
     if (n_node*m_LastNormal < 0) {
-      x_snap = x;
+      // The node normal disagrees with the closest surface: either the node sits on the wrong side
+      // of a thin sheet (then the correct surface is at most a sheet thickness away along the node
+      // normal), or the node normal itself is wrong (folded cells in the foreground mesh). Only a
+      // hit close to the node can be the former, so keep the closest point as the fallback and
+      // bound the search; otherwise a wrong node normal snaps the node onto a far away patch.
+      vec3_t x_closest = x_snap;
+      double dist_closest = (x - x_closest).abs();
+      double dist_limit = max(10*dist_closest, fpart().getMinSurfaceStencilEdgeLength(id_node));
+      x_snap = x_closest;
       double dist_min = EG_LARGE_REAL;
       Ray ray = createRay(x, n_node);
       std::list<Intersection> intersections;
@@ -253,15 +233,15 @@ vec3_t CgalTriCadInterface::snapNode(vtkIdType id_node, vec3_t x, bool correct_c
         vec3_t n = GeometryTools::cellNormal(m_BGrid, id_face);
         n.normalise();
         if (n*n_node > 0) {
-          if (i->first.type() == typeid(Point)) {
-            Point p = boost::get<Point>(i->first);
+          if (std::holds_alternative<Point>(i->first)) {
+            Point p = std::get<Point>(i->first);
             vec3_t xs(p[0], p[1], p[2]);
             double dist = (x - xs).abs();
-            if (dist < dist_min) {
+            if (dist < dist_min && dist <= dist_limit) {
               dist_min = dist;
               x_snap = xs;
               m_LastNormal = n;
-              m_LastRadius = m_Radius[id_face];
+              setLastRadius(id_face, xs);
             }
           }
         }
@@ -279,6 +259,23 @@ vec3_t CgalTriCadInterface::snapToEdge(vec3_t x)
   try {
     Point p(x[0], x[1], x[2]);
     Point cp = m_SegmentTree.closest_point(p);
+    x_snap = vec3_t(cp[0], cp[1], cp[2]);
+  } catch (CGAL::Failure_exception) {
+    x_snap = x;
+  }
+  return x_snap;
+}
+
+vec3_t CgalTriCadInterface::snapToEdge(vec3_t x, int bc1, int bc2)
+{
+  QPair<int,int> key = qMakePair(min(bc1, bc2), max(bc1, bc2));
+  if (!m_LineTrees.contains(key)) {
+    return snapToEdge(x);
+  }
+  vec3_t x_snap = x;
+  try {
+    Point p(x[0], x[1], x[2]);
+    Point cp = m_LineTrees[key]->closest_point(p);
     x_snap = vec3_t(cp[0], cp[1], cp[2]);
   } catch (CGAL::Failure_exception) {
     x_snap = x;
@@ -306,7 +303,7 @@ void CgalTriCadInterface::computeIntersections(vec3_t x, vec3_t v, QVector<QPair
     m_TriangleTree.all_intersections(ray, std::back_inserter(inters));
     int i_intersections = 0;
     for (std::list<Intersection>::iterator i = inters.begin(); i != inters.end(); ++i) {
-      if (i->first.type() == typeid(Point)) {
+      if (std::holds_alternative<Point>(i->first)) {
         ++i_intersections;
       }
     }
@@ -314,9 +311,9 @@ void CgalTriCadInterface::computeIntersections(vec3_t x, vec3_t v, QVector<QPair
     i_intersections = 0;
     for (std::list<Intersection>::iterator i = inters.begin(); i != inters.end(); ++i) {
       int id = (i->second - m_Triangles.begin());
-      if (i->first.type() == typeid(Point)) {
+      if (std::holds_alternative<Point>(i->first)) {
         intersections[i_intersections].second = m_Tri2Grid[id];
-        Point p = boost::get<Point>(i->first);
+        Point p = std::get<Point>(i->first);
         vec3_t xs(p[0], p[1], p[2]);
         intersections[i_intersections].first = xs;
         ++i_intersections;

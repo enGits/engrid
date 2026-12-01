@@ -57,7 +57,8 @@ private: // attributes
 
 private: // methods
   
-  char getNewNodeType(stencil_t S); ///< Returns the type of the node inserted on the edge S.p[1],S.p[3] from stencil_t S
+  char getNewNodeType(const stencil_t &S);
+  int  getNewNodeEntity(const stencil_t &S); ///< Returns the feature tree entity of the node inserted on the edge S.p1,S.p2
 
 public:
 

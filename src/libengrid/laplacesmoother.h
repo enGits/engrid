@@ -56,6 +56,7 @@ private: // methods
   bool setNewPosition(vtkIdType id_node, vec3_t x_new);
   bool moveNode(vtkIdType id_node, vec3_t &Dx);
   void featureCorrection(vtkIdType id_node, CadInterface* cad_interface, vec3_t &x_new);
+  bool nodeFeatureLine(vtkIdType id_node, int &bc1, int &bc2);
 
 
 public:

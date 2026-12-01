@@ -204,7 +204,7 @@ void FixCadGeometry::copyFaces(const QVector<bool> &copy_face)
   }
   for (vtkIdType id_cell = 0; id_cell < m_Grid->GetNumberOfCells(); ++id_cell) {
     if (copy_face[id_cell]) {
-      EG_GET_CELL(id_cell, m_Grid);
+      EG_GET_CELL_IDLIST(id_cell, m_Grid);
       vtkIdType id_new_cell = new_grid->InsertNextCell(m_Grid->GetCellType(id_cell), ptIds);
       copyCellData(m_Grid, id_cell, new_grid, id_new_cell);
     }

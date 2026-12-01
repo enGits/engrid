@@ -1,0 +1,12 @@
+/* enGits palette: the logo blue on grey. */
+:root {
+  --md-primary-fg-color:        #0a3ad6;
+  --md-primary-fg-color--light: #4d6ff0;
+  --md-primary-fg-color--dark:  #062a9c;
+  --md-accent-fg-color:         #0033ff;
+}
+[data-md-color-scheme="slate"] {
+  --md-primary-fg-color:        #1f3f8f;
+  --md-accent-fg-color:         #6b8cff;
+}
+.md-header__button.md-logo img { height: 1.4rem; width: auto; }

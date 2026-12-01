@@ -147,8 +147,6 @@ int FileTemplate::exportToOpenFOAM( QString filename )
   }
   QTextStream out( &file );
   m_OutText = m_InText;
-  QRegExp regexp( "{{{.*}}}" );
-  regexp.setMinimal( true );
   for ( int i = 0; i < m_Lines.size(); i++ ) {
     int idx1 = m_OutText.indexOf( "{{{" );
     int idx2 = m_OutText.indexOf( "}}}" );

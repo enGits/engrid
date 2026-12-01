@@ -22,11 +22,18 @@
 #include <QtGui>
 #include <QApplication>
 #include <QFile>
+#include <QLocale>
 #include <QTextStream>
 #include <QDate>
 #include <qglobal.h>
 
 #include "guimainwindow.h"
+#include "batchdriver.h"
+#include "createoffsetsurface.h"
+#include "shelllayer.h"
+#include "divideshelllayer.h"
+#include "error.h"
+#include <iostream>
 #include "filetemplate.h"
 
 #include "geometrytools.h"
@@ -180,13 +187,24 @@ double getNumber(QString text)
     stringstream myStream(input);
     if (myStream >> myNumber)
       break;
-    qDebug() << "Invalid number, please try again" << endl;
+    qDebug() << "Invalid number, please try again";
   }
   return myNumber;
 }
 
 int main( int argc, char ** argv )
 {
+  QSurfaceFormat::setDefaultFormat(QVTKOpenGLNativeWidget::defaultFormat());
+  QLocale::setDefault(QLocale::C);
+
+  // Reproducible runs in every mode (GUI, --batch and the other entry points): the iteration order of
+  // QSet/QHash depends on Qt's per-process random hash seed, and that order reaches the mesh (the
+  // boundary code which picks a node's CAD interface, the sequence of deletion candidates, the smoothing
+  // stencils, the sets of the layer operations). The seed is pinned before the first hash table exists;
+  // QT_HASH_SEED in the environment still wins.
+  if (qgetenv("QT_HASH_SEED").isEmpty()) {
+    QHashSeed::setDeterministicGlobalSeed();
+  }
 
 #ifdef QT_DEBUG
   //omp_set_num_threads(1);
@@ -202,6 +220,8 @@ int main( int argc, char ** argv )
       cout<<"Usage:"<<endl;
       cout<<qPrintable(file_info.fileName())<<" : start engrid"<<endl;
       cout<<qPrintable(file_info.fileName())<<" -f FILE : start engrid and open FILE"<<endl;
+      cout<<qPrintable(file_info.fileName())<<" --batch GEOMETRY SETTINGS [options] : headless surface/layer/volume meshing, see --batch -h"<<endl;
+      cout<<qPrintable(file_info.fileName())<<" --offset-surface CASE.egc [options] : level-set offset surface of selected patches, see --offset-surface -h"<<endl;
       cout<<qPrintable(file_info.fileName())<<" -h : Display usage instructions"<<endl;
       cout<<qPrintable(file_info.fileName())<<" -appendlic FILE1 FILE2 ...: Append license to files"<<endl;
       cout<<qPrintable(file_info.fileName())<<" -distbin : Create binary distribution"<<endl;
@@ -212,6 +232,85 @@ int main( int argc, char ** argv )
     }
     if (QString(argv[1]) == QString("-distbin")) {
       makeDistribution();
+    }
+    if (QString(argv[1]) == QString("--batch")) {
+      QStringList args;
+      for (int i = 2; i < argc; ++i) {
+        args << QString(argv[i]);
+      }
+      if (args.isEmpty() || args.contains("-h") || args.contains("--help")) {
+        cout << qPrintable(BatchDriver::usageText());
+        return args.isEmpty() ? 1 : 0;
+      }
+      BatchDriver::Options opt;
+      QString error;
+      if (!BatchDriver::parseArguments(args, opt, error)) {
+        cerr << "engrid --batch: " << qPrintable(error) << "\n" << qPrintable(BatchDriver::usageText());
+        return 1;
+      }
+      if (qgetenv("QT_QPA_PLATFORM").isEmpty()) {
+        qputenv("QT_QPA_PLATFORM", "offscreen");
+      }
+      GuiMainWindow::setBatchMode(true);   // the hash seed is pinned at the top of main() for every mode
+      Error::setBatchMode(true);
+      QApplication a(argc, argv);
+      GuiMainWindow w;   // never shown -- the operations work on its global grid
+      BatchDriver driver(opt);
+      return driver.run();
+    }
+    if (QString(argv[1]) == QString("--offset-surface")) {
+      QStringList args;
+      for (int i = 2; i < argc; ++i) {
+        args << QString(argv[i]);
+      }
+      if (args.isEmpty() || args.contains("-h") || args.contains("--help")) {
+        cout << qPrintable(CreateOffsetSurface::usageText());
+        return args.isEmpty() ? 1 : 0;
+      }
+      if (qgetenv("QT_QPA_PLATFORM").isEmpty()) {
+        qputenv("QT_QPA_PLATFORM", "offscreen");
+      }
+      GuiMainWindow::setBatchMode(true);
+      Error::setBatchMode(true);
+      QApplication a(argc, argv);
+      GuiMainWindow w;
+      return CreateOffsetSurface::runCommandLine(args);
+    }
+    if (QString(argv[1]) == QString("--shell-layer")) {
+      QStringList args;
+      for (int i = 2; i < argc; ++i) {
+        args << QString(argv[i]);
+      }
+      if (args.isEmpty() || args.contains("-h") || args.contains("--help")) {
+        cout << qPrintable(ShellLayer::usageText());
+        return args.isEmpty() ? 1 : 0;
+      }
+      if (qgetenv("QT_QPA_PLATFORM").isEmpty()) {
+        qputenv("QT_QPA_PLATFORM", "offscreen");
+      }
+      GuiMainWindow::setBatchMode(true);
+      Error::setBatchMode(true);
+      QApplication a(argc, argv);
+      GuiMainWindow w;
+      return ShellLayer::runCommandLine(args);
+    }
+    if (QString(argv[1]) == QString("--divide-layer")) {
+      QStringList args;
+      for (int i = 2; i < argc; ++i) {
+        args << QString(argv[i]);
+      }
+      if (args.isEmpty() || args.contains("-h") || args.contains("--help")) {
+        cout << qPrintable(DivideShellLayer::usageText());
+        return args.isEmpty() ? 1 : 0;
+      }
+      if (qgetenv("QT_QPA_PLATFORM").isEmpty()) {
+        qputenv("QT_QPA_PLATFORM", "offscreen");
+      }
+      GuiMainWindow::setBatchMode(true);
+      Error::setBatchMode(true);
+      QApplication a(argc, argv);
+      GuiMainWindow w;
+      return DivideShellLayer::runCommandLine(args);
     }
     if (QString(argv[1]) == QString("-f") && argc == 3) {
       QApplication a( argc, argv );

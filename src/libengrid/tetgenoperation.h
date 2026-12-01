@@ -24,9 +24,9 @@
 
 #include <CGAL/Simple_cartesian.h>
 #include <CGAL/AABB_tree.h>
-#include <CGAL/AABB_traits.h>
-#include <CGAL/AABB_triangle_primitive.h>
-#include <CGAL/AABB_segment_primitive.h>
+#include <CGAL/AABB_traits_3.h>
+#include <CGAL/AABB_triangle_primitive_3.h>
+#include <CGAL/AABB_segment_primitive_3.h>
 
 #include "operation.h"
 #include "tetgen.h"
@@ -54,8 +54,8 @@ protected: // data types
   typedef K::Triangle_3 Triangle;
 
   typedef QVector<Triangle>::iterator                       TriangleIterator;
-  typedef CGAL::AABB_triangle_primitive<K,TriangleIterator> TrianglePrimitive;
-  typedef CGAL::AABB_traits<K, TrianglePrimitive>           TriangleTraits;
+  typedef CGAL::AABB_triangle_primitive_3<K,TriangleIterator> TrianglePrimitive;
+  typedef CGAL::AABB_traits_3<K, TrianglePrimitive>           TriangleTraits;
   typedef CGAL::AABB_tree<TriangleTraits>                   TriangleTree;
 
 
@@ -68,6 +68,8 @@ protected: // attributes
   double m_2dFeatureResolution;
   double m_3dFeatureResolution;
   double m_FeatureAngle;
+  int    m_NumHolePoints;   ///< hole points handed to TetGen in the last PLC call
+  bool   m_SurfaceClosed;   ///< every surface component of the last PLC call was closed (TetGen removes the exterior and the holes itself -> direct read-back)
   int    m_OrgDir;
   int    m_CurDir;
   int    m_VolDir;
@@ -83,6 +85,43 @@ protected: // methods
   void copyFromTetGen(tetgenio &tgio);
 
   void tetgen(QString flags, vtkUnstructuredGrid *background_grid = NULL);
+
+  /**
+   * Refine the tetrahedral mesh held in m_Grid in place (TetGen -r): every tetrahedron gets a maximal volume from the
+   * edge length sources evaluated at its centroid (the same 0.66 x source length that the background metric uses),
+   * TetGen subdivides where the bound is violated and keeps the boundary (-Y). No background mesh, no size
+   * interpolation by point location.
+   * The bound is applied gradually: per round a tetrahedron may at most be split to an eighth of its volume, so a
+   * large far-field tetrahedron that only touches a fine region is not refined to the fine size throughout (the
+   * children are re-evaluated in the next round); rounds repeat until no tetrahedron violates its bound.
+   * @param quality the -q argument, e.g. "1.2/0"
+   * @param max_rounds the maximal number of refinement rounds
+   * @return the number of rounds run
+   */
+  /// stops with the count and the place when TetGen left tetrahedra of zero or negative volume (a folded surface)
+  void checkTetVolumes(const QString &stage);
+
+  int  tetgenRefine(QString quality, int max_rounds = 10);
+  /// fill the refinement input; returns the number of tetrahedra whose volume exceeds their bound from the sources
+  int  copyToTetGenForRefinement(tetgenio &tgio);
+
+  /**
+   * Hand TetGen one hole point inside every inner closed shell of the surface (the body, or the top of its prism
+   * layer), so that TetGen removes the tetrahedra inside itself and the read-back needs no classification.
+   * The outer shell is the closed component with the largest enclosed volume; the point lies a small fraction of an
+   * edge length off the largest triangle of the inner shell, on the enclosed side.
+   * @return the number of hole points (0 if the surface is not closed -- then nothing is added)
+   */
+  int  addHolePoints(tetgenio &tgio);
+
+  /**
+   * Read TetGen's result back without any classification: TetGen (-Y) keeps the input points with their indices and
+   * the boundary triangles, so the grid's own triangles are kept, TetGen's new points are appended and the
+   * tetrahedra replaced. Valid after a refinement round, and after a PLC pass whose interior was removed by hole
+   * points.
+   * @return false if TetGen did not preserve the input points (the caller falls back to copyFromTetGen)
+   */
+  bool copyFromTetGenDirect(tetgenio &tgio);
   void readSettings();
 
   QString qualityText();
