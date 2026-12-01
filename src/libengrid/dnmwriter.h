@@ -27,16 +27,21 @@
 
 /**
  * Writer of DrNUM's native mesh file (.dnm, HDF5): the face-based mesh the solver reads directly, without the
- * detour via an OpenFOAM polyMesh and drnumMeshConverter. One MSRK group; faces in the solver's order
- * (interior faces first with from < to, sorted by from then to; boundary faces grouped by code); the face
- * node lists wound outward from the "from" cell. Layout as drnum's UnstructuredMesh::writeNativeFromSideCars:
+ * detour via an OpenFOAM polyMesh and drnumMeshConverter. One MSRK group; the cells renumbered so that cells
+ * which share a face are close in index (reverse Cuthill-McKee -- the solver's speed depends on the cell order);
+ * faces in the solver's order (interior faces first with from < to, sorted by from then to; boundary faces
+ * grouped by code); the face node lists wound outward from the "from" cell. Layout as drnum's
+ * UnstructuredMesh::writeNativeFromSideCars, with one dataset more (mesh_cell):
  *
  *   /mesh/nodes/{x,y,z}                 point coordinates
  *   /mesh/faces/nodes                   [n, id_0 .. id_n-1, n, ...] for every face
- *   /mesh/faces/from, /to, /code        owner of every face, neighbour of the interior faces, code of the boundary faces
+ *   /mesh/faces/from, /to, /code        of an interior face the cell with the smaller and the one with the larger index in
+ *                                       the file; of a boundary face its cell (from) and its code
  *   /mesh/faces/boundary_codes          the codes
  *   /mesh/faces/codes/<code>/ranges     [first face, end) of the code (one group), attribute "name"
  *   /mesh/cells/msrk_group, msrk_group_sizes
+ *   /mesh/cells/mesh_cell               for every cell of the file its index in the face mesh the writer was given
+ *                                       (the solver does not read it)
  *   attributes of /mesh: num_cells, num_nodes, num_faces, num_boundary_faces, num_msrk_groups
  */
 class DnmWriter : public IOOperation
@@ -52,7 +57,7 @@ public: // methods
 
   /**
    * Write a face mesh (e.g. the one-go dual) as a .dnm file.
-   * @param mesh the face mesh; any face order is accepted, the writer sorts
+   * @param mesh the face mesh; any cell and face order is accepted, the writer renumbers the cells and sorts the faces
    * @param file_name the file to write (created or truncated)
    * @param bc_names boundary code -> patch name; codes without a name get "BC_<code>"
    */

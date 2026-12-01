@@ -135,6 +135,84 @@ struct H5
   }
 };
 
+/**
+ * The order of the cells in the file: reverse Cuthill-McKee over the interior faces (the faces with code 0).
+ * The solver's speed depends on it -- its loops run over the faces and gather the data of the two cells of each,
+ * so cells which share a face should be close in index. A dual numbers its cells after the nodes of the volume
+ * grid, and that order has almost no locality (a tetrahedra-only dual of 189 346 cells: mean index distance of
+ * the two cells of a face 48 136 of 189 346, a random order has 63 112; in this order 654).
+ * Breadth-first from a cell with the fewest interior faces, the new neighbours of a cell by rising number of
+ * interior faces (two faces to the same neighbour count twice), the whole sequence reversed; every further
+ * connected part starts the same way. Ties go to the smaller cell index, so the order is a function of the mesh
+ * alone. The caller has checked that every face names existing cells and every interior face two of them.
+ * @return for every cell of the face mesh its index in the file
+ */
+std::vector<int> cellOrder(const FaceMesh &mesh)
+{
+  const int num_cells = mesh.numCells();
+  const int num_faces = mesh.numFaces();
+  std::vector<int> first(num_cells + 1, 0);
+  auto interior = [&mesh](int f) { return mesh.boundaryCode(f) == 0 && mesh.neighbour(f) >= 0; };
+  for (int f = 0; f < num_faces; ++f) {
+    if (interior(f)) {
+      ++first[mesh.owner(f) + 1];
+      ++first[mesh.neighbour(f) + 1];
+    }
+  }
+  for (int c = 0; c < num_cells; ++c) {
+    first[c + 1] += first[c];
+  }
+  std::vector<int> adjacent(first[num_cells]);
+  {
+    std::vector<int> next(first.begin(), first.end() - 1);
+    for (int f = 0; f < num_faces; ++f) {
+      if (interior(f)) {
+        adjacent[next[mesh.owner(f)]++]     = mesh.neighbour(f);
+        adjacent[next[mesh.neighbour(f)]++] = mesh.owner(f);
+      }
+    }
+  }
+  auto fewer_neighbours = [&first](int a, int b) {
+    const int na = first[a + 1] - first[a];
+    const int nb = first[b + 1] - first[b];
+    if (na != nb) return na < nb;
+    return a < b;
+  };
+  std::vector<int> seeds(num_cells);
+  for (int c = 0; c < num_cells; ++c) {
+    seeds[c] = c;
+  }
+  std::sort(seeds.begin(), seeds.end(), fewer_neighbours);
+  std::vector<int> sequence;
+  sequence.reserve(num_cells);
+  std::vector<char> taken(num_cells, 0);
+  size_t head = 0;
+  for (int seed : seeds) {
+    if (taken[seed]) {
+      continue;
+    }
+    taken[seed] = 1;
+    sequence.push_back(seed);
+    while (head < sequence.size()) {
+      const int c = sequence[head++];
+      const size_t begin = sequence.size();
+      for (int i = first[c]; i < first[c + 1]; ++i) {
+        const int n = adjacent[i];
+        if (!taken[n]) {
+          taken[n] = 1;
+          sequence.push_back(n);
+        }
+      }
+      std::sort(sequence.begin() + begin, sequence.end(), fewer_neighbours);
+    }
+  }
+  std::vector<int> file_index(num_cells);
+  for (int i = 0; i < num_cells; ++i) {
+    file_index[sequence[i]] = num_cells - 1 - i;
+  }
+  return file_index;
+}
+
 } // namespace
 
 DnmWriter::DnmWriter()
@@ -151,31 +229,55 @@ void DnmWriter::writeFaceMesh(const FaceMesh &mesh, const QString &file_name, co
   const int num_cells = mesh.numCells();
   const int num_nodes = mesh.totalNumNodes();
   //
+  // every face must name existing cells -- cellOrder() and the arrays below are indexed with them -- and an
+  // interior face (code 0) two different ones
+  //
+  for (int f = 0; f < num_faces; ++f) {
+    if (mesh.owner(f) < 0 || mesh.owner(f) >= num_cells) {
+      EG_ERR_RETURN(QString("DNM writer: face %1 names a cell outside 0 .. %2").arg(f).arg(num_cells - 1));
+    }
+    if (mesh.boundaryCode(f) == 0) {
+      if (mesh.neighbour(f) < 0) {
+        EG_ERR_RETURN(QString("DNM writer: face %1 has code 0 but no neighbour").arg(f));
+      }
+      if (mesh.neighbour(f) >= num_cells) {
+        EG_ERR_RETURN(QString("DNM writer: face %1 names a cell outside 0 .. %2").arg(f).arg(num_cells - 1));
+      }
+      if (mesh.neighbour(f) == mesh.owner(f)) {
+        EG_ERR_RETURN(QString("DNM writer: face %1 has cell %2 on both sides").arg(f).arg(mesh.owner(f)));
+      }
+    }
+  }
+  //
+  // the cells in the order of cellOrder(); cell[c] is the index in the file of the face mesh's cell c
+  //
+  const vector<int> cell = cellOrder(mesh);
+  //
   // the solver's face order: interior faces first with from < to, sorted by from then to; boundary faces grouped
-  // by code, sorted by from within the code. A face whose owner is the larger cell is turned (from/to swapped,
-  // the node list reversed) so that the stored winding stays outward from "from".
+  // by code, sorted by from within the code. A face whose owner is the larger cell in the file is turned:
+  // from/to swapped and the node list run through the other way from the same first node, so that the stored
+  // winding stays outward from "from" and a reader which fans a face from its first node sees the same fan.
+  // Faces with equal keys (two faces between the same two cells, the boundary faces of one cell in one code)
+  // keep the order of the face mesh.
   //
   vector<int> interior, boundary;
   interior.reserve(num_faces);
   for (int f = 0; f < num_faces; ++f) {
     if (mesh.boundaryCode(f) == 0) {
-      if (mesh.neighbour(f) < 0) {
-        EG_ERR_RETURN(QString("DNM writer: face %1 has code 0 but no neighbour").arg(f));
-      }
       interior.push_back(f);
     } else {
       boundary.push_back(f);
     }
   }
-  auto from_of = [&mesh](int f) { return std::min(mesh.owner(f), mesh.neighbour(f)); };
-  auto to_of   = [&mesh](int f) { return std::max(mesh.owner(f), mesh.neighbour(f)); };
-  std::sort(interior.begin(), interior.end(), [&](int a, int b) {
+  auto from_of = [&mesh, &cell](int f) { return std::min(cell[mesh.owner(f)], cell[mesh.neighbour(f)]); };
+  auto to_of   = [&mesh, &cell](int f) { return std::max(cell[mesh.owner(f)], cell[mesh.neighbour(f)]); };
+  std::stable_sort(interior.begin(), interior.end(), [&](int a, int b) {
     if (from_of(a) != from_of(b)) return from_of(a) < from_of(b);
     return to_of(a) < to_of(b);
   });
-  std::sort(boundary.begin(), boundary.end(), [&](int a, int b) {
+  std::stable_sort(boundary.begin(), boundary.end(), [&](int a, int b) {
     if (mesh.boundaryCode(a) != mesh.boundaryCode(b)) return mesh.boundaryCode(a) < mesh.boundaryCode(b);
-    return mesh.owner(a) < mesh.owner(b);
+    return cell[mesh.owner(a)] < cell[mesh.owner(b)];
   });
   const int num_interior = int(interior.size());
   const int num_boundary = int(boundary.size());
@@ -200,10 +302,11 @@ void DnmWriter::writeFaceMesh(const FaceMesh &mesh, const QString &file_name, co
   for (int f : interior) {
     const int n = mesh.numNodes(f);
     face_nodes.push_back(n);
-    if (mesh.owner(f) < mesh.neighbour(f)) {
+    if (cell[mesh.owner(f)] < cell[mesh.neighbour(f)]) {
       for (int j = 0; j < n; ++j) face_nodes.push_back(mesh.nodeIndex(f, j));
     } else {
-      for (int j = n - 1; j >= 0; --j) face_nodes.push_back(mesh.nodeIndex(f, j));
+      face_nodes.push_back(mesh.nodeIndex(f, 0));
+      for (int j = n - 1; j >= 1; --j) face_nodes.push_back(mesh.nodeIndex(f, j));
     }
     from[k] = from_of(f);
     to[k]   = to_of(f);
@@ -216,7 +319,7 @@ void DnmWriter::writeFaceMesh(const FaceMesh &mesh, const QString &file_name, co
     const int n = mesh.numNodes(f);
     face_nodes.push_back(n);
     for (int j = 0; j < n; ++j) face_nodes.push_back(mesh.nodeIndex(f, j));
-    from[k] = mesh.owner(f);
+    from[k] = cell[mesh.owner(f)];
     code[i] = mesh.boundaryCode(f);
     map<int, pair<int, int>>::iterator it = ranges.find(code[i]);
     if (it == ranges.end()) {
@@ -254,6 +357,11 @@ void DnmWriter::writeFaceMesh(const FaceMesh &mesh, const QString &file_name, co
     }
     h5.writeStringAttribute(group, "name", name);
   }
+  vector<int> mesh_cell(num_cells);
+  for (int c = 0; c < num_cells; ++c) {
+    mesh_cell[cell[c]] = c;
+  }
+  h5.writeInt("/mesh/cells/mesh_cell", mesh_cell);
   h5.writeInt8("/mesh/cells/msrk_group", vector<signed char>(num_cells, 0));
   h5.writeInt("/mesh/cells/msrk_group_sizes", vector<int>(1, num_cells));
   h5.writeIntAttribute("/mesh", "num_msrk_groups", 1);

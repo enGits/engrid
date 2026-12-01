@@ -157,7 +157,8 @@ QString BatchDriver::usageText()
   txt += "  --dual-split-concave      --dual full: split concave dual polygons into convex pieces (experimental)\n";
   txt += "  --dnm FILE                write DrNUM's native mesh file (.dnm, HDF5) beside the polyMesh: the one-go dual with --dual full\n";
   txt += "                            (its concave faces whole), else the volume grid as it is -- the solver reads it directly;\n";
-  txt += "                            not with --dual polymesh (usage error), unless --dual-in-place has made the grid the one-go dual\n";
+  txt += "                            not with --dual polymesh (usage error), unless --dual-in-place has made the grid the one-go dual; the cells are\n";
+  txt += "                            renumbered for the solver (cells sharing a face close in index), /mesh/cells/mesh_cell holds their numbers in the polyMesh beside it\n";
   txt += "  --dual-in-place           replace the volume grid by its one-go dual (polyhedra) before the export\n";
   txt += "                            (the GUI's \"Create dual mesh (in place)\"; the dual is saved as NAME_dual.egc)\n";
   txt += "  --tet-passes N            TetGen passes (default 2: the second pass refines against the first as background mesh)\n";

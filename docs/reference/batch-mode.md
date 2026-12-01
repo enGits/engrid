@@ -30,7 +30,8 @@ Exit codes: 0 success, 1 usage error, 2 a stage failed.
 --no-save                 do not write the intermediate .egc cases
 --save-iterations         write a case after every surface mesher iteration (diagnosis)
 --dnm FILE                write DrNUM's native mesh file (.dnm, HDF5) beside the polyMesh (not with --dual polymesh,
-                          unless --dual-in-place is given too)
+                          unless --dual-in-place is given too); its cells are renumbered for the solver,
+                          /mesh/cells/mesh_cell holds their numbers in the polyMesh beside it
 ```
 
 ## Import and repair
