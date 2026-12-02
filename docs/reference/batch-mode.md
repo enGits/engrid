@@ -84,8 +84,9 @@ Exit codes: 0 success, 1 usage error, 2 a stage failed.
 --dual-keep-open-sectors  keep open sector cells at split nodes instead of the unsplit fallback
 --dual-merge-top R        merge a column's last layer cell with a much larger tet neighbour above (default 0 = off)
 --dual-top-split auto|faces|tets  how the prism column split ends at the layer top (default auto)
---dual-in-place           replace the volume grid by its one-go dual before the volume case is saved and exported
---export-only             --from-case with a saved NAME_volume.egc: run the export stage alone
+--dual-in-place           replace the volume grid by its one-go dual before the export; the dual is saved as NAME_dual.egc
+--export-only             --from-case with a saved NAME_volume.egc: run the export stage alone; with a saved
+                          NAME_dual.egc and no --dual the dual is written as it is
 ```
 
 ## Flow conditions

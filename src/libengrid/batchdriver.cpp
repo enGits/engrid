@@ -128,7 +128,8 @@ QString BatchDriver::usageText()
   txt += "  --surface                 --from-case only: run the surface mesher on the loaded mesh before the layer\n";
   txt += "  --no-layer                skip the prismatic boundary layer\n";
   txt += "  --node-types              stop after the layer's node classification: NAME_types.egc carries node_layer_type (1 normal, 2 edge, 3 corner) and node_feature_edges, shell_layer_margins.vtp the details\n";
-  txt += "  --export-only             --from-case with a saved NAME_volume.egc: keep its volume cells and run the export stage alone (another --dual rule or merge setting)\n";
+  txt += "  --export-only             --from-case with a saved NAME_volume.egc: keep its volume cells and run the export stage alone (another --dual rule or merge setting);\n";
+  txt += "                            with a saved NAME_dual.egc and no --dual: the dual is written as it is (the dual options have no effect)\n";
   txt += "  --no-tets                 skip the TetGen volume fill\n";
   txt += "  --no-save                 do not write the intermediate .egc cases\n";
   txt += "  --fill-holes [N]          close every rim of open edges with at most N edges (default 100) by ear clipping in its mean plane\n";
@@ -156,8 +157,8 @@ QString BatchDriver::usageText()
   txt += "  --dual-split-concave      --dual full: split concave dual polygons into convex pieces (experimental)\n";
   txt += "  --dnm FILE                write DrNUM's native mesh file (.dnm, HDF5) beside the polyMesh: the one-go dual with --dual full\n";
   txt += "                            (its concave faces whole), else the volume grid as it is -- the solver reads it directly\n";
-  txt += "  --dual-in-place           replace the volume grid by its one-go dual (polyhedra) before the volume case is saved and exported\n";
-  txt += "                            (the GUI's \"Create dual mesh (in place)\"; the saved NAME_volume.egc then holds the dual)\n";
+  txt += "  --dual-in-place           replace the volume grid by its one-go dual (polyhedra) before the export\n";
+  txt += "                            (the GUI's \"Create dual mesh (in place)\"; the dual is saved as NAME_dual.egc)\n";
   txt += "  --tet-passes N            TetGen passes (default 2: the second pass refines against the first as background mesh)\n";
   txt += "  --tet-refine-quality Q    radius-edge bound of the passes after the first (default 1.6; 0 = none, the volume bounds alone);\n";
   txt += "                            the first pass keeps 1.2; at 1.2 the rounds cascade in channels narrower than the tets\n";
@@ -894,18 +895,41 @@ void BatchDriver::exportPolyMesh()
       EG_ERR_RETURN("cannot create output directory " + out_dir.absolutePath());
     }
   }
-  if (m_Opt.dual_in_place) {
-    // the grid is the dual already: its face-mesh view goes to the polyMesh and, with --dnm, to DrNUM's file
-    GridFaceMesh face_mesh(GuiMainWindow::pointer()->getGrid());
-    FoamWriter writer;
-    writer.setGrid(GuiMainWindow::pointer()->getGrid());
-    writer.setAllCells();
-    writer.writeFaceMeshToDirectory(face_mesh, out_dir.absolutePath());
-    cout << "[batch] dual (in place) written: " << face_mesh.numCells() << " cells, " << face_mesh.numFaces() << " faces, " << face_mesh.totalNumNodes() << " points";
-    if (face_mesh.numUnassignedBoundaryFaces() > 0) {
-      cout << "; WARNING: " << face_mesh.numUnassignedBoundaryFaces() << " boundary faces without a boundary code (patch " << face_mesh.unassignedCode() << ")";
+  //
+  // a grid whose volume cells are all polyhedra is a dual already: made in place in this run, or loaded from a
+  // saved NAME_dual.egc. The writer of the primal grid knows no polyhedra (it left the polyMesh without a face),
+  // the face-mesh view does. A grid that mixes polyhedra with other volume cells is not taken here.
+  //
+  bool only_polyhedra = false;
+  {
+    vtkUnstructuredGrid *grid = GuiMainWindow::pointer()->getGrid();
+    vtkIdType num_volume_cells = 0, num_polyhedra = 0;
+    for (vtkIdType id_cell = 0; id_cell < grid->GetNumberOfCells(); ++id_cell) {
+      if (isVolume(id_cell, grid)) {
+        ++num_volume_cells;
+        if (grid->GetCellType(id_cell) == VTK_POLYHEDRON) ++num_polyhedra;
+      }
     }
-    cout << endl;
+    only_polyhedra = num_polyhedra > 0 && num_polyhedra == num_volume_cells;
+  }
+  if (m_Opt.dual_in_place || (m_Opt.dual == "none" && only_polyhedra)) {
+    // the grid is the dual already: its face-mesh view goes to the polyMesh and, with --dnm, to DrNUM's file
+    if (!m_Opt.dual_in_place) {
+      cout << "[batch] note: the volume cells of the case are polyhedra (a saved dual); they are written as they are, the dual is not validated again" << endl;
+    }
+    {
+      // in a block: the face mesh is freed before the DNM writer builds its own
+      GridFaceMesh face_mesh(GuiMainWindow::pointer()->getGrid());
+      FoamWriter writer;
+      writer.setGrid(GuiMainWindow::pointer()->getGrid());
+      writer.setAllCells();
+      writer.writeFaceMeshToDirectory(face_mesh, out_dir.absolutePath());
+      cout << (m_Opt.dual_in_place ? "[batch] dual (in place) written: " : "[batch] polyhedral grid written: ") << face_mesh.numCells() << " cells, " << face_mesh.numFaces() << " faces, " << face_mesh.totalNumNodes() << " points";
+      if (face_mesh.numUnassignedBoundaryFaces() > 0) {
+        cout << "; WARNING: " << face_mesh.numUnassignedBoundaryFaces() << " boundary faces without a boundary code (patch " << face_mesh.unassignedCode() << ")";
+      }
+      cout << endl;
+    }
     if (!m_Opt.dnm_file.isEmpty()) {
       DnmWriter dnm;
       dnm.setGrid(GuiMainWindow::pointer()->getGrid());
