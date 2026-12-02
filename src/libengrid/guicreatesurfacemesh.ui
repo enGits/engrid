@@ -864,17 +864,17 @@ a node matches a rule when it touches every patch named in one of its &lt;OR&gt;
              <item row="4" column="0">
               <widget class="QLabel" name="labelFor_checkBoxDualSpacing">
                <property name="text">
-                <string>dual spacing (y_spacing.py)</string>
+                <string>dual spacing</string>
                </property>
                <property name="toolTip">
-                <string>ticked: the dual spacing of y_spacing.py -- the dual cells y0, y0 s, y0 s^2 .., the prism layers follow by reflection and alternate (2 y0, 2 (s - 1) y0, ..); unticked: the direct spacing -- first layer y0, every next layer x s</string>
+                <string>ticked: the dual spacing -- the dual cells y0, y0 s, y0 s^2 .., the prism layers follow by reflection and alternate (2 y0, 2 (s - 1) y0, ..); unticked: the direct spacing -- first layer y0, every next layer x s</string>
                </property>
               </widget>
              </item>
              <item row="4" column="1">
               <widget class="QCheckBox" name="checkBoxDualSpacing">
                <property name="toolTip">
-                <string>ticked: the dual spacing of y_spacing.py -- the dual cells y0, y0 s, y0 s^2 .., the prism layers follow by reflection and alternate (2 y0, 2 (s - 1) y0, ..); unticked: the direct spacing -- first layer y0, every next layer x s</string>
+                <string>ticked: the dual spacing -- the dual cells y0, y0 s, y0 s^2 .., the prism layers follow by reflection and alternate (2 y0, 2 (s - 1) y0, ..); unticked: the direct spacing -- first layer y0, every next layer x s</string>
                </property>
               </widget>
              </item>

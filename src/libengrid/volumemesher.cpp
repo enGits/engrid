@@ -276,7 +276,7 @@ void VolumeMesher::layerFields(const QSet<int> &wall, const DivideShellLayer::Pa
   m_Grid->GetPointData()->AddArray(h_field);
   auto count = [](int n) { return n == 0 ? QString("as many layers as the column takes") : QString("N %1 (%2 layers in every column, s re-fitted)").arg(n).arg(n - 1); };
   out << "[volume] layer spacing: y0 " << division.y0 << ", s " << division.s << ", " << count(division.N) << ", "
-      << (division.dualSpacing ? "dual spacing (y_spacing.py)" : "direct spacing (first layer y0, every next layer x s)")
+      << (division.dualSpacing ? "dual spacing (dual cells y0, y0 s, y0 s^2, ..)" : "direct spacing (first layer y0, every next layer x s)")
       << "; the stack ends where its cell size reaches " << division.lastLayer << " x the desired edge length"
       << (division.maxHeight > 0 ? QString(", at most %1 x the edge length").arg(division.maxHeight) : QString(""))
       << (rules.isEmpty() ? "" : "; per patch by the rules:") << "\n";

@@ -32,16 +32,16 @@
  * @brief Divides the one-prism-high layer of ShellLayer into N - 1 layers along its columns.
  *
  * Every wedge of the grid is a column: its base node is a wall node, its top node lies on the shell. Along each
- * column the interfaces follow the spacing recipe (Oliver's y_spacing.py, 2026-10-09), which prescribes the faces
- * of the centroid dual and places the nodes by reflection:
+ * column the interfaces follow the spacing recipe. The dual spacing (the default) prescribes the faces of the
+ * centroid dual and places the nodes by reflection:
  *
- *   dual faces  y_d[0] = y0,  y_d[1] = (1 + c) y0,  y_d[i] = y_d[i-1] + s (y_d[i-1] - y_d[i-2])
+ *   dual faces  y_d[0] = y0,  y_d[i] = y_d[i-1] + y0 s^i
  *   nodes       y_n[0] = 0,   y_n[i+1] = 2 y_d[i] - y_n[i]           (i = 0 .. N - 2)
  *
- * N nodes per column, N - 1 primal layers; the dual cells are y0, c y0, then exactly geometric with the ratio s.
- * c = 2 is the recipe (the smallest second cell any centroid dual allows, the primal wobbles by a constant
- * 2 y0 (s - 1) / (s + 1)); c = 1 + s is the geometric primal with t_1 = 2 y0 (no wobble, a 10 % bigger second
- * cell at s = 1.2). The total height H(y0, s, N) = y_n[N-1].
+ * N nodes per column, N - 1 primal layers; the dual cells are y0, y0 s, y0 s^2, .. -- exactly geometric with the
+ * ratio s from the wall cell on -- and the primal layers alternate: 2 y0, 2 (s - 1) y0, 2 (s^2 - s + 1) y0, ..
+ * The direct spacing (dualSpacing = false) is the geometric primal: the first layer y0, every next layer x s.
+ * The total height H(y0, s, N) = y_n[N-1].
  *
  * The count per column: N = 0 (variable) lays the recipe out as it is and the column takes as many layers as fit,
  * the last up to three scaled onto the shell; N >= 2 (uniform) gives the column N - 1 layers with s re-fitted to
@@ -63,7 +63,7 @@ public: // data types
     double  y0         = 0.001;       ///< the first cell at the wall: the dual's wall cell with the dual spacing (the first prism layer is 2 y0), the first prism layer with the direct spacing (default; the field y0Array per node)
     double  s          = 1.2;         ///< growth ratio: of the dual cells from the second on (dual spacing) or of the prism layers (direct spacing)
     int     N          = 0;           ///< 0 = as many layers as the column takes (the recipe exact, the count per column, neighbouring columns of different counts closed with pyramids and tets); N > 0 = the uniform count of N - 1 layers in every column, s re-fitted per column
-    bool    dualSpacing = true;       ///< true = the dual spacing of y_spacing.py (the dual cells y0, y0 s, y0 s^2, ..; the prism layers by reflection, alternating 2 y0, 2 (s - 1) y0, ..), false = the direct spacing (first layer y0, every next layer x s)
+    bool    dualSpacing = true;       ///< true = the dual spacing (the dual cells y0, y0 s, y0 s^2, ..; the prism layers by reflection, alternating 2 y0, 2 (s - 1) y0, ..), false = the direct spacing (first layer y0, every next layer x s)
     QString y0Array    = "layer_y0";  ///< point field with y0 per wall node; the parameter y0 where it is missing
     QString sArray     = "layer_s";   ///< point field with s per wall node; the parameter s where it is missing
     QString nArray     = "layer_n";   ///< point field with N per wall node (0 = as many layers as the column takes, N >= 2 = N - 1 layers); the parameter N where it is missing
@@ -102,7 +102,7 @@ public: // methods
   QString getReport() const { return m_Report; }
   int     getNumLayersMax() const { return m_NumLayersMax; }
 
-  /// the nodes y_n[0 .. N-1] of the dual spacing (y_spacing.py) or of the direct spacing
+  /// the nodes y_n[0 .. N-1] of the dual spacing or of the direct spacing
   static std::vector<double> recipe(double y0, double s, int N, bool dual);
   /// the total height H(y0, s, N) = y_n[N-1]
   static double height(double y0, double s, int N, bool dual) { return recipe(y0, s, N, dual).back(); }

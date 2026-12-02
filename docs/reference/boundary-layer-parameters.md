@@ -23,7 +23,7 @@ All values are stored in the case file, section `engrid/shelllayer/settings`, on
 ## Spacing (division into layers)
 
 The thickness per wall node is derived: the recipe's stack is followed until its cell size reaches the last-layer
-fraction of the desired surface edge length there. Two spacings. *Dual spacing* (`y_spacing.py`, for a mesh run as its dual, `--dual full` or *Export → OpenFOAM → dual
+fraction of the desired surface edge length there. Two spacings. *Dual spacing* (for a mesh run as its dual, `--dual full` or *Export → OpenFOAM → dual
 mesh*): the dual cells along a column are y0, y0 s, y0 s², and so on; the prism layers follow by reflection, which
 makes them alternate (2 y0, 2 (s − 1) y0, ..), the price of a dual that grows by s from the wall cell on. *Direct spacing*: the first prism layer is y0
 and every next layer grows by s. With the variable count (N = 0) either spacing is laid out as it is and the column takes as many layers as fit, the last
@@ -35,7 +35,7 @@ with y0 scaled down. With a uniform count s is solved per column instead.
 | y0 | `y0` | 0.001 | the first cell at the wall: the dual's wall cell (dual spacing) or the first prism layer (direct spacing) |
 | s (growth ratio) | `s` | 1.2 | growth ratio of the dual cells from the second on, or of the prism layers; re-fitted per column |
 | N (nodes per column) | `n` | 0 | 0 = as many layers as the column takes: the recipe exact in every column, the count per column, neighbouring columns of different counts closed with pyramids and tets (cap `max_layers`, 100); N ≥ 2 = N − 1 layers in every column with s re-fitted per column, no steps |
-| dual spacing (y_spacing.py) | `dual_spacing` | on | ticked: the dual spacing; unticked: the direct spacing |
+| dual spacing | `dual_spacing` | on | ticked: the dual spacing; unticked: the direct spacing |
 | thickest (× edge length) | `max_height` | 1 | the layer height per wall node is at most this × the desired edge length (0 = no ceiling); the shell layer fails beyond about 1 on ConcaveConvex and the knife, measured 2026-10-22; where it holds, the stack ends before the last-layer fraction |
 | last layer (× edge length) | `last_layer` | 0.5 | the stack ends where its cell size reaches this fraction of the desired surface edge length (a reasonably isotropic top): that height is what the shell is asked for per wall node; the gap cap and the slope limiter may shorten a column, and the stack then takes fewer layers |
 | rules per patch | section `engrid/shelllayer/rules` | empty | y0, s, N, last layer and thickest per patch, see below |

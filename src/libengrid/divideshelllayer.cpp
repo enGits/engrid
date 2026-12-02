@@ -48,7 +48,7 @@ std::vector<double> DivideShellLayer::recipe(double y0, double s, int N, bool du
 {
   std::vector<double> yn(std::max(N, 1), 0.0);
   if (dual) {
-    // y_spacing.py (Oliver, 2026-10-22): the dual cells y0, y0 s, y0 s^2, .. -- the dual faces are their sums and the
+    // the dual spacing: the dual cells y0, y0 s, y0 s^2, .. -- the dual faces are their sums and the
     // nodes follow by reflection about the faces (the prism layers alternate: 2 y0, 2 (s - 1) y0, ..)
     std::vector<double> yd(std::max(N - 1, 1));
     double D = y0;
@@ -266,7 +266,7 @@ void DivideShellLayer::operate()
       << (n_variable == n_col ? QString("as many layers as the column takes (%1 at most)").arg(m_Params.maxLayers)
           : uniform ? QString("N %1 (%2 layers in every column)").arg(n_in[0]).arg(n_max)
           : QString("N per column (field %1): %2 columns take as many layers as fit, %3 columns N %4 .. %5").arg(m_Params.nArray).arg(n_variable).arg(n_col - n_variable).arg(pct(n_in_d, 0)).arg(pct(n_in_d, 1))) << ", "
-      << (m_Params.dualSpacing ? "dual spacing (y_spacing.py)" : "direct spacing (first layer y0, every next layer x s)") << "\n";
+      << (m_Params.dualSpacing ? "dual spacing (dual cells y0, y0 s, y0 s^2, ..)" : "direct spacing (first layer y0, every next layer x s)") << "\n";
   if (!uniform) {
     int n_stopped = 0;
     for (int i = 0; i < n_col; ++i) if (n_layers[i] < n_max) ++n_stopped;
@@ -446,7 +446,7 @@ QString DivideShellLayer::usageText()
   txt += "  --s S                   growth ratio (default 1.2; re-fitted per column to the column length)\n";
   txt += "  --n N                   0 = as many layers as the column takes, the recipe exact (default); N >= 2 = N - 1 layers in every column, s re-fitted\n";
   txt += "  --max-layers M          the cap of the variable count (default 100)\n";
-  txt += "  --direct                the direct spacing: first layer y0, every next layer x s (default: the dual spacing of y_spacing.py -- dual cells y0, y0 s, y0 s^2 .., the prism layers by reflection)\n";
+  txt += "  --direct                the direct spacing: first layer y0, every next layer x s (default: the dual spacing -- dual cells y0, y0 s, y0 s^2 .., the prism layers by reflection)\n";
   txt += "  --y0-array NAME         point field with y0 per wall node (default layer_y0; '' = the parameter everywhere)\n";
   txt += "  --s-array NAME          point field with s per wall node (default layer_s)\n";
   txt += "  --n-array NAME          point field with N per wall node (default layer_n)\n";
