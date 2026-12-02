@@ -156,7 +156,8 @@ QString BatchDriver::usageText()
   txt += "  --dual-no-split           --dual full without the prism column split (A/B)\n";
   txt += "  --dual-split-concave      --dual full: split concave dual polygons into convex pieces (experimental)\n";
   txt += "  --dnm FILE                write DrNUM's native mesh file (.dnm, HDF5) beside the polyMesh: the one-go dual with --dual full\n";
-  txt += "                            (its concave faces whole), else the volume grid as it is -- the solver reads it directly\n";
+  txt += "                            (its concave faces whole), else the volume grid as it is -- the solver reads it directly;\n";
+  txt += "                            not with --dual polymesh (usage error), unless --dual-in-place has made the grid the one-go dual\n";
   txt += "  --dual-in-place           replace the volume grid by its one-go dual (polyhedra) before the export\n";
   txt += "                            (the GUI's \"Create dual mesh (in place)\"; the dual is saved as NAME_dual.egc)\n";
   txt += "  --tet-passes N            TetGen passes (default 2: the second pass refines against the first as background mesh)\n";
@@ -326,6 +327,10 @@ bool BatchDriver::parseArguments(const QStringList &args, Options &opt, QString 
       opt.export_only = true;
     } else if (a == "--dnm") {
       if (!need_value(v)) return false;
+      if (v.isEmpty()) {
+        error = "--dnm expects a file name";
+        return false;
+      }
       opt.dnm_file = v;
     } else if (a == "--dual-in-place") {
       opt.dual_in_place = true;
@@ -408,6 +413,12 @@ bool BatchDriver::parseArguments(const QStringList &args, Options &opt, QString 
   }
   if (opt.surface_iterations < 1) {
     error = "--surface-iterations must be >= 1";
+    return false;
+  }
+  if (!opt.dnm_file.isEmpty() && opt.dual == "polymesh" && !opt.dual_in_place) {
+    // the export branch of the PolyMesh dual writes the polyMesh only (the writer keeps its PolyMesh to itself); it
+    // took --dnm, wrote no file and said nothing. Refused here until that branch writes one; exportPolyMesh guards too.
+    error = "--dnm is not written with --dual polymesh (use --dual full, --dual-in-place or no --dual)";
     return false;
   }
   return true;
@@ -969,6 +980,10 @@ void BatchDriver::exportPolyMesh()
     }
   } else if (m_Opt.dual == "polymesh") {
     // the existing PolyMesh dual: nodes touching tets become polyhedra, prisms/hexes/polyhedra are kept as cells
+    if (!m_Opt.dnm_file.isEmpty()) {
+      // parseArguments refuses the combination; this holds if the options ever come from elsewhere
+      EG_ERR_RETURN("--dnm is not written with --dual polymesh");
+    }
     FoamWriter writer;
     writer.setGrid(GuiMainWindow::pointer()->getGrid());
     writer.setAllCells();

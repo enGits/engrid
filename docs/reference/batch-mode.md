@@ -29,7 +29,8 @@ Exit codes: 0 success, 1 usage error, 2 a stage failed.
 --name NAME               base name of the intermediate .egc files (default: geometry base name)
 --no-save                 do not write the intermediate .egc cases
 --save-iterations         write a case after every surface mesher iteration (diagnosis)
---dnm FILE                write DrNUM's native mesh file (.dnm, HDF5) beside the polyMesh
+--dnm FILE                write DrNUM's native mesh file (.dnm, HDF5) beside the polyMesh (not with --dual polymesh,
+                          unless --dual-in-place is given too)
 ```
 
 ## Import and repair

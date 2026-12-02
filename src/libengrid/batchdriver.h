@@ -75,7 +75,7 @@ public: // types
     QString dual_merge_measure; ///< --dual-merge-measure thickness|volume: what "smaller" compares (default thickness)
     double  dual_merge_top;     ///< --dual-merge-top R: a column's last layer cell with more than R x its volume above it is merged downward (0 = off)
     bool    dual_unsplit_open;  ///< --dual-keep-open-sectors turns the unsplit fallback off (a split node with an open or inverted sector cell keeps one cell for all its sectors by default)
-    QString dnm_file;           ///< --dnm FILE: write DrNUM's native mesh file (.dnm) beside the polyMesh -- the one-go dual with --dual full, else the primal grid
+    QString dnm_file;           ///< --dnm FILE: write DrNUM's native mesh file (.dnm) beside the polyMesh -- the one-go dual with --dual full or --dual-in-place, else the grid as it is; refused with --dual polymesh
     bool    dual_in_place;      ///< --dual-in-place: replace the volume grid by its one-go dual (polyhedra) before the volume case is saved and exported (the GUI's "Create dual mesh (in place)")
     int     tet_passes;         ///< --tet-passes N: TetGen passes (default 2; the second refines against the first as background mesh)
     QString tet_mode;           ///< --tet-mode background|refine: how passes after the first work
